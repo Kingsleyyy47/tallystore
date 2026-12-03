@@ -160,11 +160,15 @@ export async function liveSmmCatalogue(
     internal?: boolean;
   } = {},
 ) {
-  const result: { data: any[] | null; error: any } = await admin.rpc(
+  let result: { data: any[] | null; error: any } = await admin.rpc(
     "get_enabled_smm_catalog",
     {},
   );
+  if (result.error && !['42501','PGRST301','PGRST302'].includes(result.error.code)) {
+    result = await admin.rpc('get_enabled_smm_catalog', {});
+  }
   if (result.error || !Array.isArray(result.data)) {
+    console.warn('SMM_CATALOG_ENABLED_READ_FAILED');
     throw new Error("SMM_CATALOG_UNAVAILABLE");
   }
   const enabled = result.data;

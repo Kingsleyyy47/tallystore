@@ -18,7 +18,7 @@ Deno.test('SMS routing selects cheapest eligible offers before delivery-score ti
   const speed={controls:{},metrics:[health('getatext','wa',25,0,240000),health('daisysms_io','wa',25,0,15000)]};
   equal(rankedSmsOffers(offers,speed,'wa')[0].provider,'getatext');
 });
-const keyNames=['GETATEXT_API_KEY','DAISYSMS_API_KEY','DAISYSMS_IO_API_KEY','DAISYSMS_COM_API_KEY','DAISYSMS_BASE_URL','DAISYSIM_API_KEY','HEROSMS_API_KEY','SMSACTIVATE_API_KEY','TEXTVERIFY_API_KEY','SMSBUS_API_KEY','LORDOFPANELS_API_KEY','SMM_PANEL_API_KEY','BULKFOLLOWS_API_KEY','BITREFILL_API_KEY','ISTAR_API_KEY','FRAGMENTAPI_API_KEY','KORAPAY_SECRET_KEY','NOWPAYMENTS_API_KEY','POCKETFI_SECRET_KEY','POCKETFI_PUBLIC_KEY','ERCASPAY_SECRET_KEY','SAGECLOUD_SECRET_KEY','MUABANVIA_API_KEY','SHOPCLONE_API_KEY','SHOPVIACLONE_API_KEY','ANTHROPIC_API_KEY'];
+const keyNames=['HEROSMS_CURRENCY','GETATEXT_API_KEY','DAISYSMS_API_KEY','DAISYSMS_IO_API_KEY','DAISYSMS_COM_API_KEY','DAISYSMS_BASE_URL','DAISYSIM_API_KEY','HEROSMS_API_KEY','SMSACTIVATE_API_KEY','TEXTVERIFY_API_KEY','SMSBUS_API_KEY','LORDOFPANELS_API_KEY','SMM_PANEL_API_KEY','BULKFOLLOWS_API_KEY','BITREFILL_API_KEY','ISTAR_API_KEY','FRAGMENTAPI_API_KEY','KORAPAY_SECRET_KEY','NOWPAYMENTS_API_KEY','POCKETFI_SECRET_KEY','POCKETFI_PUBLIC_KEY','ERCASPAY_SECRET_KEY','SAGECLOUD_SECRET_KEY','MUABANVIA_API_KEY','SHOPCLONE_API_KEY','SHOPVIACLONE_API_KEY','ANTHROPIC_API_KEY'];
 Deno.test('TextVerify can rejoin cheapest-first routing after a temporary availability circuit clears',()=>{
   const offers=[{provider:'textverify',price:0.4},{provider:'daisysms_io',price:0.6},{provider:'getatext',price:0.7}];
   const degraded={controls:{},metrics:[{...health('textverify','wa',2,30,240000),circuit_until:new Date(Date.now()+60000).toISOString()}]};
@@ -186,4 +186,22 @@ Deno.test('exact HTTP402 no-balance rejection permits matching fallback; ambiguo
     await smsBuy('wa',0.3);equal(paid,['daisy','getatext']);
     ambiguous=true;await rejects(()=>smsBuy('wa',0.3));equal(paid,['daisy','getatext','daisy']);
   });
+});
+
+Deno.test('exact HeroSMS HTTP404 no-number rejection falls back, while extra receipt fields stop another paid send',async()=>{
+ let ambiguous=false;const paid:string[]=[];const replies:any[]=[];
+ await mock({HEROSMS_API_KEY:'synthetic-hero',HEROSMS_CURRENCY:'USD',DAISYSMS_IO_API_KEY:'synthetic-daisy'},async(input)=>{
+  const u=new URL(String(input));const action=u.searchParams.get('action');
+  if(u.hostname==='daisysms.io'){
+   if(action==='getPricesVerification')return json({wa:{187:{price:0.3,count:4}}});
+   paid.push('daisy');return new Response('ACCESS_NUMBER:1:15550000001',{headers:{'X-Price':'0.3'}});
+  }
+  if(action==='getCountries')return json([{id:187,eng:'United States'}]);
+  if(action==='getServicesList')return json({services:[{code:'wa',name:'WhatsApp'}]});
+  if(action==='getPrices')return json({'187':{wa:{cost:0.2,count:3}}});
+  paid.push('hero');return json({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later',...(ambiguous?{activationId:'possible-receipt'}:{})},404);
+ },async()=>{
+  await smsBuy('wa',0.3,undefined,async reply=>{replies.push(reply)});equal(paid,['hero','daisy']);equal(replies[0].provider,'herosms');
+  ambiguous=true;await rejects(()=>smsBuy('wa',0.3));equal(paid,['hero','daisy','hero']);
+ });
 });

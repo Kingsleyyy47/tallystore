@@ -12,6 +12,17 @@ export function smsNoBalanceReply(status: number, text: string): boolean {
   } catch { return false; }
 }
 
+export function smsNoNumbersReply(status: number, text: string): boolean {
+  if (status === 200 && text === 'NO_NUMBER_AVAILABLE') return true;
+  if (status !== 404 || text.length > 512) return false;
+  try {
+    const body = JSON.parse(text);
+    return body !== null && !Array.isArray(body) &&
+      Object.keys(body).length === 2 && body.title === 'NO_NUMBERS' &&
+      body.details === 'Numbers Not Found. Try Later';
+  } catch { return false; }
+}
+
 export class ProviderDeclined extends Error {
   constructor(
     public readonly code:

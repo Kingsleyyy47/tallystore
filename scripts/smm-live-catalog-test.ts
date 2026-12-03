@@ -345,3 +345,19 @@ Deno.test("live catalogue loads beyond 1000 enabled services with one database a
     );
   });
 });
+
+Deno.test('transient catalogue transport is retried once and no paid action can enter the read retry',async()=>{
+ await fixture(async state=>{
+  const normal=globalThis.fetch;let failures=1;
+  globalThis.fetch=async(input,init)=>{const action=new URLSearchParams(String(init?.body)).get('action');if(action==='services'&&failures-->0)return new Response('temporary outage',{status:503});return normal(input,init)};
+  equal((await liveSmmCatalogue(state.admin)).length,1);equal(failures,-1);
+  assert(state.calls.every((call:any)=>['services','balance'].includes(call.action)));
+ });
+});
+Deno.test('a temporary enabled-service RPC failure retries its read without treating failures as an empty catalogue',async()=>{
+ await fixture(async state=>{
+  const rpc=state.admin.rpc;let attempts=0;
+  state.admin.rpc=async(...args:any[])=>++attempts===1?{data:null,error:{code:'57014'}}:rpc(...args);
+  equal((await liveSmmCatalogue(state.admin)).length,1);equal(attempts,2);
+ });
+});

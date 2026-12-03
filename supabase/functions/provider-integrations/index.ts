@@ -8,6 +8,7 @@ import {
   configuredSmmProviders,
   syncSmmProviders,
   smmProviderReadiness,
+  routedSmmStatuses,
 } from "../_shared/smm-provider-router.ts";
 import { getNgnUsdRate } from "../_shared/exchange-rate.ts";
 import { liveSmmCatalogue, refreshSmmService, publicSmmService } from '../_shared/smm-live-catalog.ts';
@@ -50,6 +51,15 @@ serve(async (req) => {
       await probe.body?.cancel()
     }
     if(internal&&body.action==='smoke_readonly'){
+      if(body.boost_statuses===true){
+        const saved=await admin.from('smm_orders').select('id,reference,external_order_id,status,amount_ngn,quantity,panel_response')
+          .in('status',['pending','processing','in_progress']).not('external_order_id','is',null).order('created_at',{ascending:true}).limit(1000);
+        if(saved.error)throw new Error('SMM_STATUS_AUDIT_UNAVAILABLE');
+        const orders=(saved.data||[]).map(order=>({...order,panel_response:{...order.panel_response,routing:order.panel_response?.routing||{provider:'lordofpanels'}}}));
+        const statuses=await routedSmmStatuses(orders);
+        const findings=orders.map(order=>{const current=statuses[order.id];return {reference:order.reference,local_status:order.status,supplier_status:current?.status||null,amount_ngn:order.amount_ngn,quantity:order.quantity,charge:current?.charge??null,currency:current?.currency??null,remains:current?.remains??null}});
+        return json({success:true,paid_calls:0,database_writes:0,checked:orders.length,confirmed:Object.keys(statuses).length,findings});
+      }
       if(body.boost_catalogue===true){
         const catalogues=await Promise.all(configuredSmmProviders().map(async provider=>({provider,products:(await smmProviderCatalogue(provider)).length})));
         const services=await liveSmmCatalogue(admin);

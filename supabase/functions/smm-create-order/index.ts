@@ -830,11 +830,18 @@ serve(async (req) => {
         .eq('service_id', service.id)
         .eq('link', link)
         .in('status', ['pending', 'processing', 'in_progress', 'outcome_unknown'])
-        .limit(1);
+        .limit(50);
 
-      if (activeOrders && activeOrders.length > 0) {
+      let blockers=activeOrders||[];
+      if(blockers.length){
+        const delivery=await supabaseAdmin.rpc('get_smm_delivery_statuses',{p_order_ids:blockers.map(order=>order.id)});
+        if(delivery.error||!Array.isArray(delivery.data))throw new Error('Could not verify previous order delivery');
+        const completed=new Set(delivery.data.filter((row:any)=>row.status==='completed').map((row:any)=>row.id));
+        blockers=blockers.filter(order=>order.status==='outcome_unknown'||!completed.has(order.id));
+      }
+      if (blockers.length > 0 || (activeOrders?.length||0)>=50) {
         throw new Error(
-          `You already have an active order for this link (${activeOrders[0].reference}). ` +
+          `You already have an active order for this link (${(blockers[0]||activeOrders[0]).reference}). ` +
           `Please wait for it to complete before placing a new one.`
         );
       }

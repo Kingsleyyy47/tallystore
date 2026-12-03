@@ -41,7 +41,9 @@ Deno.serve(async (req) => {
       limit,
     });
     return json({ success: true, data, cache_seconds: 30 });
-  } catch {
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : '';
+    console.warn('SMM_CATALOG_REQUEST_FAILED', ['SMM_CATALOG_UNAVAILABLE','SUPPLIER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_BUSY'].includes(reason) ? reason : 'UNCLASSIFIED');
     return json({
       success: false,
       error: "Live boosting services could not be loaded. Please try again.",

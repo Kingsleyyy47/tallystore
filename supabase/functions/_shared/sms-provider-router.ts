@@ -5,6 +5,7 @@ import { providerHttp } from "./provider-http.ts";
 import {
   ProviderDeclined,
   smsNoBalanceReply,
+  smsNoNumbersReply,
   smsProductName,
   tryProductFallback,
 } from "./provider-contract.ts";
@@ -532,7 +533,7 @@ export function parseSmsReference(
   return { provider: match[1] as Provider, id: decodeURIComponent(match[2]) };
 }
 function declineText(text: string) {
-  if (["NO_NUMBERS", "NO_NUMBERS_AVAILABLE"].includes(text)) {
+  if (["NO_NUMBERS", "NO_NUMBERS_AVAILABLE", "NO_NUMBER_AVAILABLE"].includes(text)) {
     throw new ProviderDeclined("NO_NUMBERS");
   }
   if (["NO_MONEY", "NO_BALANCE", "INSUFFICIENT_BALANCE"].includes(text)) {
@@ -568,7 +569,7 @@ function receipt(
 async function buyOffer(
   offer: SmsOffer,
   maxPrice: number,
-  onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean})=>Promise<void>,
+  onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean;provider?:string})=>Promise<void>,
 ): Promise<SmsReceipt> {
   if (offer.price > maxPrice) throw new ProviderDeclined("MAX_PRICE_EXCEEDED");
   const provider = offer.provider;
@@ -580,8 +581,9 @@ async function buyOffer(
         ? { country: offer.countryId, maxPrice }
         : { max_price: maxPrice }),
     });
-    if (onReply) await onReply({text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
+    if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
     if (smsNoBalanceReply(result.status, result.text)) throw new ProviderDeclined('NO_MONEY');
+    if (smsNoNumbersReply(result.status, result.text)) throw new ProviderDeclined('NO_NUMBERS');
     if (!result.ok) throw new Error("SUPPLIER_OUTCOME_UNKNOWN");
     declineText(result.text);
     if (provider === "herosms" && result.data?.activationId) {
@@ -607,7 +609,7 @@ async function buyOffer(
       service: offer.id,
       max_price: maxPrice,
     });
-    if (onReply) await onReply({text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
+    if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
     const error = result.data?.errors;
     if (result.status === 400 && typeof error === "string") {
       if (
@@ -651,7 +653,7 @@ async function buyOffer(
       price: tier.price,
       route: tier.route,
     });
-    if (onReply) await onReply({text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
+    if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
     if (result.data?.success === false) {
       if (
         [
@@ -691,7 +693,7 @@ async function buyOffer(
     const result = await json(provider, "/tn101/request-number", {
       service_key: offer.id,
     });
-    if (onReply) await onReply({text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
+    if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
     if (!result.ok || result.data?.success !== true) {
       throw new Error("SUPPLIER_OUTCOME_UNKNOWN");
     }
@@ -708,7 +710,7 @@ async function buyOffer(
     country_id: offer.countryId,
     project_id: offer.id,
   });
-    if (onReply) await onReply({text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
+    if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
   if (result.ok && [50001, 50002, 50004].includes(result.data?.code)) {
     throw new ProviderDeclined("NO_NUMBERS");
   }
@@ -738,7 +740,7 @@ export async function smsPurchasePreflight(code: string, maxPrice: number, admin
   if (!rankedSmsOffers(offers, policy, code).length) throw new ProviderDeclined('NO_NUMBERS');
 }
 
-export async function smsBuy(code: string, maxPrice: number, admin?: any, onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean})=>Promise<void>) {
+export async function smsBuy(code: string, maxPrice: number, admin?: any, onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean;provider?:string})=>Promise<void>) {
   let policy;
   try{policy=await smsRoutingState(admin,code,true)}catch{throw new ProviderDeclined("NO_NUMBERS")}
   const countryCode = smsCountryFromCode(code);

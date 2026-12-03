@@ -42,3 +42,6 @@ verify_jwt = false
 
 [functions.provider-catalog-sync]
 verify_jwt = false
+
+[functions.smm-status-maintenance]
+verify_jwt = false

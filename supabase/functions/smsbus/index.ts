@@ -4,7 +4,7 @@ import { rentalAreas, rentalAction } from '../_shared/sms-rental-actions.ts'
 import { countryInfo } from '../_shared/provider-countries.ts'
 import { providerFetch } from '../_shared/provider-budget-fetch.ts'
 import { smsCatalogue, smsBuy, smsStatus, smsCancel, smsDone, parseSmsReference, smsReference, smsProvidersConfigured, smsCountries, smsCountryFromCode } from '../_shared/sms-provider-router.ts'
-import { ProviderDeclined, smsNoBalanceReply } from '../_shared/provider-contract.ts'
+import { ProviderDeclined, smsNoBalanceReply, smsNoNumbersReply } from '../_shared/provider-contract.ts'
 import { smsPurchasePreflight } from '../_shared/sms-provider-router.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3'
 import { authenticateCustomerRequest } from '../_shared/customer-api-delegation.ts'
@@ -348,7 +348,7 @@ async function daisyRequest(
   apiKey: string,
   params: Record<string, string>,
   timeoutMs = 12_000,
-  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean }) => Promise<void>,
+  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean; provider?: string }) => Promise<void>,
 ): Promise<{ text: string; headers: Headers }> {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12_000) throw new DaisySmsError('INVALID_RESPONSE', 'SMS service deadline is invalid')
   const url = new URL(Deno.env.get('DAISYSMS_BASE_URL') || DEFAULT_DAISY_BASE)
@@ -399,6 +399,7 @@ async function daisyRequest(
     replyReported = true
     if (onReply) await onReply({ text, headers: res.headers, status: res.status, bodyComplete: true })
     if (params.action === 'getNumber' && smsNoBalanceReply(res.status, text)) throw new DaisySmsError('NO_MONEY', 'SMS purchases are temporarily unavailable.')
+    if (params.action === 'getNumber' && smsNoNumbersReply(res.status, text)) throw new DaisySmsError('NO_NUMBERS', 'No numbers available for this service right now.')
     if (!res.ok) throw new DaisySmsError('HTTP_ERROR', `SMS service request failed with HTTP ${res.status}`)
     return { text, headers: res.headers }
   } catch (error) {
@@ -643,7 +644,7 @@ async function daisyGetNumber(
   serviceCode: string,
   maxPriceUsd?: number,
   admin?: SupabaseAdmin,
-  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean }) => Promise<void>,
+  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean; provider?: string }) => Promise<void>,
 ): Promise<{ activationId: string; phoneNumber: string; priceUsd?: number }> {
   if (smsProvidersConfigured().length) {
     try { return await smsBuy(serviceCode, maxPriceUsd ?? 0, admin, onReply) }
@@ -1809,7 +1810,7 @@ async function handleCreateOtp(admin: SupabaseAdmin, userId: string, body: Recor
       // so an unfamiliar reply cannot erase the only allocation evidence. Never
       // retain the API key, request URL or arbitrary response headers.
       allocationReply = {
-        provider: 'daisysms', action: 'getNumber', http_status: reply.status,
+        provider: reply.provider || 'daisysms', action: 'getNumber', http_status: reply.status,
         body_complete: reply.bodyComplete,
         body: reply.text.replaceAll(key, '[redacted-api-key]'),
         price_header: reply.headers.get('x-price')?.slice(0, 128).replaceAll(key, '[redacted-api-key]') || null,

@@ -70,7 +70,7 @@ function fixture(options = {}) {
     },
     async rpc(name, args) {
       assert.equal(name,'cancel_sms_order_and_refund')
-      assert.equal(args.p_evidence.response,'NO_MONEY')
+      assert.ok(['NO_MONEY','NO_NUMBERS'].includes(args.p_evidence.response))
       assert.equal(options.knownDecline,true,'Unknown allocations must not be refunded')
       const row=state.rows.find(row=>row.id===args.p_order_id)
       if (!row.refunded_at) { state.refunds++; row.refunded_at=new Date().toISOString(); row.status='cancelled' }
@@ -94,6 +94,7 @@ function fixture(options = {}) {
     },
     console: { error: (...values) => state.logs.push(values), warn: (...values) => state.logs.push(values) },
     smsNoBalanceReply:contract.exports.smsNoBalanceReply,
+    smsNoNumbersReply:contract.exports.smsNoNumbersReply,
     smsPurchasePreflight:async()=>{if(options.preflightFails)throw new Error('No funded stock')},
     smsCountryFromCode: () => 'US',
     smsCountryMarkup:()=>700,
@@ -226,5 +227,14 @@ for (const httpStatus of [500, 429]) {
 for(const [httpStatus,body] of [[500,{title:'NO_BALANCE',details:'Payment Required'}],[402,{title:'NO_BALANCE',details:'Payment Required',activation_id:'possible-allocation'}],[402,{title:'UNRECOGNIZED',details:'Payment Required'}]]) {
   const f=fixture({httpStatus,reply:JSON.stringify(body)});const result=await f.invoke()
   assert.equal(result.status,202);assert.equal(f.state.refunds,0);assert.equal(f.state.paid,1);groups++
+}
+for(const [httpStatus,reply] of [[404,JSON.stringify({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later'})],[200,'NO_NUMBER_AVAILABLE']]) {
+  const f=fixture({knownDecline:true,httpStatus,reply});const result=await f.invoke()
+  assert.equal(result.body.code,'SMS_PURCHASE_REFUNDED');assert.equal(f.state.refunds,1)
+  await f.invoke();assert.equal(f.state.refunds,1);groups++
+}
+{
+  const f=fixture({httpStatus:404,reply:JSON.stringify({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later',activation_id:'possible-paid-receipt'})});const result=await f.invoke()
+  assert.equal(result.status,202);assert.equal(f.state.refunds,0);groups++
 }
 console.log(`Actual SMS allocation evidence/customer guard: ${groups} synthetic scenario groups passed`)

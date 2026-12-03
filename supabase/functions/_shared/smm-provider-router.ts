@@ -65,13 +65,13 @@ export async function smmProviderCatalogue(
 ): Promise<SmmService[]> {
   const load = async () => {
     await providerRead(`smm-usd:${provider}`, 300_000, async () => {
-      const balance = await call(provider, { action: "balance" });
+      const balance = await smmCatalogueRead(provider, "balance");
       if (!balance.ok || balance.data?.currency !== "USD") {
         throw new Error("SMM_CATALOG_UNAVAILABLE");
       }
       return true;
     });
-    const result = await call(provider, { action: "services" });
+    const result = await smmCatalogueRead(provider, "services");
     if (!result.ok || !Array.isArray(result.data)) {
       throw new Error("SMM_CATALOG_UNAVAILABLE");
     }
@@ -116,6 +116,7 @@ export async function fundedSmmRoutes(
 async function call(
   provider: SmmProvider,
   params: Record<string, string | number>,
+  deadlineMs = 20_000,
 ) {
   if (!Object.hasOwn(panels, provider) || !panels[provider].key()) {
     throw new Error("SUPPLIER_NOT_CONFIGURED");
@@ -128,7 +129,25 @@ async function call(
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form.toString(),
-  });
+  }, undefined, deadlineMs);
+}
+
+// Only these idempotent reads may retry. The paid `add` transport above never
+// enters this path. Single-flight catalogue caches coalesce concurrent readers.
+async function smmCatalogueRead(provider: SmmProvider, action: 'balance' | 'services') {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await call(provider, { action }, 10_000);
+      if (attempt === 0 && (result.status === 429 || result.status >= 500)) continue;
+      if (!result.ok) console.warn('SMM_CATALOG_READ_FAILED', {provider, action, status:result.status});
+      return result;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (attempt === 0 && ['SUPPLIER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_BUSY'].includes(code)) continue;
+      console.warn('SMM_CATALOG_READ_FAILED', {provider, action, code:['SUPPLIER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_BUSY','SUPPLIER_RESPONSE_INVALID'].includes(code)?code:'UNCLASSIFIED'});
+      throw error;
+    }
+  }
 }
 export async function syncSmmProviders(admin: any, usdNgnRate: number) {
   if (!Number.isFinite(usdNgnRate) || usdNgnRate <= 0) {

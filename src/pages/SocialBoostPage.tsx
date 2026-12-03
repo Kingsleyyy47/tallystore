@@ -264,6 +264,7 @@ interface SmmOrder {
   amount_ngn: number;
   status: string;
   external_order_id: number | null;
+  refund_review_required?: boolean;
   start_count: number | null;
   remains: number | null;
   created_at: string;
@@ -414,8 +415,11 @@ export default function SocialBoostPage() {
         .order('created_at', { ascending: false })
         .limit(20);
       if (error) throw error;
+      const delivery = data?.length ? await supabase.rpc('get_smm_delivery_statuses', {p_order_ids:data.map(order=>order.id)}) : {data:[],error:null};
+      const verified = new Map((Array.isArray(delivery.data)?delivery.data:[]).map((row:any)=>[row.id,row]));
       const normalizedOrders = (data || []).map(order => ({
         ...order,
+        ...(verified.get(order.id) as {status?:string;updated_at?:string}|undefined),
         smm_services: Array.isArray(order.smm_services)
           ? order.smm_services[0]
           : order.smm_services,
@@ -724,6 +728,7 @@ export default function SocialBoostPage() {
 
   const getStatusBadge = (status: string) => {
     const s = status.toLowerCase();
+    if (s === 'review') return <Badge className="bg-amber-500">Under review</Badge>;
     if (s === 'completed') return <Badge className="bg-green-500">Completed</Badge>;
     if (s === 'in progress' || s === 'inprogress' || s === 'processing') return <Badge className="bg-blue-500">In Progress</Badge>;
     if (s === 'pending') return <Badge className="bg-yellow-500">Pending</Badge>;
@@ -1110,7 +1115,7 @@ export default function SocialBoostPage() {
                                     <ExternalLink className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" /><span className="truncate">{order.link}</span>
                                   </a>}
                                 </div>
-                                {getStatusBadge(order.status)}
+                                {getStatusBadge(order.refund_review_required ? 'review' : order.status)}
                               </div>
                               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] sm:text-xs text-muted-foreground">
                                 <div><span className="block">Quantity</span><span className="font-medium text-foreground">{(order.quantity ?? 0).toLocaleString()}</span></div>
@@ -1120,7 +1125,7 @@ export default function SocialBoostPage() {
                               </div>
                               <div className="flex items-center justify-between mt-2 sm:mt-3 pt-2 sm:pt-3 border-t">
                                 <span className="text-[10px] sm:text-xs text-muted-foreground">{formatDistanceToNow(new Date(order.created_at), { addSuffix: true })}</span>
-                                <Button variant="outline" size="sm" onClick={() => handleCheckStatus(order.id, order.external_order_id)} disabled={checkingStatus === order.id || !order.external_order_id} className="gap-1 h-7 sm:h-8 text-[10px] sm:text-xs px-2 sm:px-3">
+                                <Button variant="outline" size="sm" onClick={() => handleCheckStatus(order.id, order.external_order_id)} disabled={checkingStatus === order.id || !order.external_order_id || order.status === 'completed' || order.refund_review_required} className="gap-1 h-7 sm:h-8 text-[10px] sm:text-xs px-2 sm:px-3">
                                   {checkingStatus === order.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}<span className="hidden xs:inline">Check</span> Status
                                 </Button>
                               </div>

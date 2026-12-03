@@ -1,5 +1,7 @@
 import {spawnSync} from 'node:child_process';
 const checks=[
+ ['Boost delivery observations SQL','node',['scripts/smm-status-maintenance-pglite-test.mjs']],
+ ['Boost delivery batching','npx',['-y','deno','test','--allow-env','--node-modules-dir=none','scripts/smm-status-maintenance-test.ts']],
  ['Fixed SMS country markups','node',['scripts/customer-sms-markup-test.mjs']],
  ['Country/service SMS cards','node',['scripts/sms-country-cards-test.mjs']],
  ['International SMS admin selection','node',['scripts/sms-international-selection-pglite-test.mjs']],

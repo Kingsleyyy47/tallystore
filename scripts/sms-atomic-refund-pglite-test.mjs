@@ -101,6 +101,7 @@ try {
   stage = 'migration'
   await db.exec(migration)
   await db.exec(readFileSync(new URL('supabase/migrations/20261123003000_sms_saved_no_balance_recovery.sql',root),'utf8'))
+  await db.exec(readFileSync(new URL('supabase/migrations/20261203003000_sms_saved_decline_provider_identity.sql',root),'utf8'))
   stage = 'fixtures'
   const grants = await db.query(`SELECT
     has_function_privilege('anon','public.cancel_sms_order_and_refund(uuid,text,jsonb,uuid,boolean)','EXECUTE') a,
@@ -268,6 +269,8 @@ try {
   assert.equal((await rows(41)).status,'processing');assert.equal((await rows(41)).refunded_at,null)
   await db.query("SET test.wallet_failure='false'");checks++
 
+  await savedReply(42,{provider:'herosms'});assert.equal((await recover(42)).success,true);checks++
+  await savedReply(43,{provider:'daisysms_io'});assert.equal((await recover(43)).success,true);checks++
   console.log(`sms atomic refund PGlite: ${checks} focused assertions passed`)
 } catch (error) {
   console.error('sms atomic refund test failed:', stage, error.code || '', error.message, 'position', error.position, 'where', String(error.where || '').slice(0,300))

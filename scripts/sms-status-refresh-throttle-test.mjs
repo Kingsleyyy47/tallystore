@@ -13,6 +13,7 @@ const smsNoBalanceReply=vm.runInNewContext(transformSync(actualSmsFunctions(read
 let groups = 0
 function actual(names, globals) {
   globals.smsNoBalanceReply ??= smsNoBalanceReply
+  globals.smsNoNumbersReply ??= vm.runInNewContext(transformSync(actualSmsFunctions(readFileSync(new URL('../supabase/functions/_shared/provider-contract.ts',import.meta.url),'utf8'),['smsNoNumbersReply']).replace('export function','function'),{loader:'ts',format:'cjs'}).code+'\nsmsNoNumbersReply')
   const code = transformSync(actualSmsFunctions(source, names), { loader: 'ts', format: 'cjs' }).code
   return vm.runInNewContext(`${code}\n({${names.join(',')}})`, globals)
 }
