@@ -70,6 +70,18 @@ try{
  await db.exec(`INSERT INTO public.sms_provider_delivery_receipts VALUES('p1:herosms:probe-success','herosms','c-GB~wa',now()-interval '1 minute',now()+interval '1 second',NULL)`);
  assert.equal((await metric('c-GB~wa')).delivery_cooldown_until,null,'Confirmed recovery clears poor history');
  for(const role of ['anon','authenticated'])assert.equal((await db.query("SELECT has_function_privilege($1,'public.get_sms_provider_routing_state(text)','EXECUTE') allowed",[role])).rows[0].allowed,false);
+
+ await db.exec(`ALTER TABLE public.sms_orders ADD COLUMN messages jsonb DEFAULT '[]',ADD COLUMN order_type text DEFAULT 'otp',ADD COLUMN cancelled_at timestamptz;
+ INSERT INTO public.sms_orders(provider_request_id,service_id,created_at,status,updated_at,refunded_at,cancelled_at) VALUES
+ ('p1:getatext:historical-quick','wa',now()-interval '25 minutes','cancelled',now()-interval '24 minutes',now()-interval '24 minutes',now()-interval '24 minutes'),
+ ('p1:getatext:historical-unconfirmed','wa',now()-interval '25 minutes','cancelled',now()-interval '24 minutes',NULL,NULL);
+ INSERT INTO public.sms_orders(provider_request_id,service_id,created_at,status,updated_at,completed_at,messages) VALUES
+ ('p1:getatext:historical-delivered','wa',now()-interval '25 minutes','completed',now()-interval '24 minutes',now()-interval '24 minutes','[{"code":"123456"}]');
+ INSERT INTO public.sms_provider_delivery_receipts(activation_ref,provider,product_key,allocated_at) SELECT provider_request_id,'getatext','wa',created_at FROM public.sms_orders WHERE provider_request_id LIKE 'p1:getatext:historical-%';`);
+ const repair=readFileSync(new URL('../supabase/migrations/20261204003000_sms_terminal_delivery_receipts.sql',import.meta.url),'utf8');await db.exec(repair);
+ const historical=(await db.query("SELECT activation_ref,delivered_at IS NOT NULL delivered,cancelled_at IS NOT NULL cancelled,cancelled_at<allocated_at+interval '2 minutes' quick FROM public.sms_provider_delivery_receipts WHERE activation_ref LIKE 'p1:getatext:historical-%' ORDER BY activation_ref")).rows;
+ assert.equal(historical[0].delivered,true);assert.equal(historical[1].quick,true);assert.equal(historical[2].cancelled,false);
+ await db.exec(repair);assert.equal((await db.query("SELECT count(*)::int n FROM public.sms_provider_delivery_receipts WHERE activation_ref LIKE 'p1:getatext:historical-%'")).rows[0].n,3,'Backfill is idempotent');
  console.log('Delivery routing cooldown: exact route, quick-cancel exclusion, bounded window, recovery and browser denial passed.');
  console.log('Provider operations SQL: staff-only controls/audit, idempotent delivery telemetry, maturity/quick-cancel rules, sync lease, unchanged-row suppression, disabled imports, atomic batches, vaulted cron and browser denial passed.');
 }finally{await db.close()}
