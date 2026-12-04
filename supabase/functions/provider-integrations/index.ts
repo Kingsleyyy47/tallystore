@@ -5,6 +5,7 @@ import {
   syncDaisySimPage,
   inspectSmsActivation,
   inspectTextVerifyReads,
+  smsReference,
 } from "../_shared/sms-provider-router.ts";
 import {
   configuredSmmProviders,
@@ -53,6 +54,24 @@ serve(async (req) => {
       await probe.body?.cancel()
     }
     if(internal&&body.action==='smoke_readonly'){
+      if(Array.isArray(body.sms_review_references)){
+        const refs=[...new Set(body.sms_review_references)];
+        if(!refs.length||refs.length>25||refs.some(ref=>typeof ref!=='string'||!/^SMS-[A-Z0-9-]{1,100}$/.test(ref)))return json({success:false,error:'Invalid review references'},400);
+        const saved=await admin.from('sms_orders').select('reference,status,provider_request_id,refunded_at')
+          .in('reference',refs).eq('order_type','otp').limit(25);
+        if(saved.error)throw new Error('SMS_REVIEW_UNAVAILABLE');
+        const findings=[];
+        const legacyProvider=String(Deno.env.get('DAISYSMS_BASE_URL')||'').includes('daisysms.com/')?'daisysms_com':'daisysms_io';
+        for(const order of saved.data||[]){
+          if(!order.provider_request_id||order.refunded_at){findings.push({reference:order.reference,skipped:true});continue}
+          const pinned=order.provider_request_id.startsWith('p1:');
+          const reference=pinned?order.provider_request_id:smsReference(legacyProvider,order.provider_request_id);
+          findings.push({reference:order.reference,local_status:order.status,reference_source:pinned?'pinned':'legacy_current_daisy_account',
+            ...await inspectSmsActivation(reference),probed_at:new Date().toISOString()});
+          await new Promise(resolve=>setTimeout(resolve,1200));
+        }
+        return json({success:true,paid_calls:0,database_writes:0,findings});
+      }
       if(body.sms_audit===true){
         const saved=await admin.from('sms_orders').select('reference,status,provider_request_id,service_id,created_at')
           .like('provider_request_id','p1:%').gte('created_at',new Date(Date.now()-14*86400000).toISOString()).order('created_at',{ascending:false}).limit(150);

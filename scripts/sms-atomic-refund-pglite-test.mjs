@@ -271,6 +271,24 @@ try {
 
   await savedReply(42,{provider:'herosms'});assert.equal((await recover(42)).success,true);checks++
   await savedReply(43,{provider:'daisysms_io'});assert.equal((await recover(43)).success,true);checks++
+  await db.exec(readFileSync(new URL('../supabase/migrations/20261204004000_owner_reviewed_expired_sms_refunds.sql',import.meta.url),'utf8'))
+  const expired=(n,changes={})=>({kind:'OWNER_UNDELIVERED_EXPIRED',activation_id:`p1:getatext:expired-${n}`,provider_response:'EXPIRED_NO_SMS',probe_source:'getatext_rest_status',http_status:200,has_sms:false,code_count:0,probed_at:new Date().toISOString(),...changes})
+  await seed(50,{activation:'p1:getatext:expired-50'})
+  assert.equal((await call(50,expired(50),false,owner)).success,false)
+  assert.equal((await call(50,expired(50),true,other)).success,false)
+  assert.equal((await call(50,expired(50,{has_sms:true}),true,owner)).success,false)
+  assert.equal((await call(50,expired(50,{activation_id:'p1:getatext:wrong'}),true,owner)).success,false)
+  assert.equal((await call(50,expired(50,{probed_at:new Date(Date.now()-61*60_000).toISOString()}),true,owner)).success,false)
+  const beforeExpired=Number((await rows(50)).wallet_balance)
+  assert.equal((await call(50,expired(50),true,owner)).success,true)
+  assert.equal((await call(50,expired(50),true,owner)).idempotent_replay,true)
+  assert.equal(Number((await rows(50)).wallet_balance),beforeExpired+100);checks++
+  await seed(51,{activation:'p1:getatext:expired-51',messages:[{code:'123456'}]})
+  assert.equal((await call(51,expired(51),true,owner)).success,false);checks++
+  await seed(52,{activation:'p1:getatext:expired-52',untrusted:true})
+  await assert.rejects(()=>call(52,expired(52),true,owner),/sms_wallet_refund_rejected/)
+  assert.equal((await rows(52)).refunded_at,null);checks++
+  await seed(53,{activation:null});assert.equal((await call(53,expired(53,{activation_id:null}),true,owner)).success,false);checks++
   console.log(`sms atomic refund PGlite: ${checks} focused assertions passed`)
 } catch (error) {
   console.error('sms atomic refund test failed:', stage, error.code || '', error.message, 'position', error.position, 'where', String(error.where || '').slice(0,300))
