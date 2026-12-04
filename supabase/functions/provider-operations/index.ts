@@ -157,7 +157,7 @@ Deno.serve(async (req) => {
       markup_by_country:{US:700,CA:600,default:500},
       international_provider_options: [],
       routing:
-        "Each service and country automatically uses the cheapest matching provider with stock and sufficient verified USD balance. Delivery history breaks equal-price ties.",
+        "Each service and country uses the cheapest matching provider with stock, verified funds and no active delivery cooldown. Poorly delivering routes pause temporarily; confirmed delivery allows recovery. Fallback respects the approved price and stops when a paid outcome is uncertain.",
     });
   } catch {
     return json({

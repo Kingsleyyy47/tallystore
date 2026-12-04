@@ -1,5 +1,5 @@
 import {rankedSmsOffers,smsRoutingState} from '../supabase/functions/_shared/sms-provider-policy.ts';
-import {smsBuy,smsPurchasePreflight,smsCatalogue,smsStatus,smsProvidersConfigured} from '../supabase/functions/_shared/sms-provider-router.ts';
+import {smsBuy,smsPurchasePreflight,smsCatalogue,smsStatus,smsCancel,smsReference,smsProvidersConfigured} from '../supabase/functions/_shared/sms-provider-router.ts';
 import {providerBalances,parseAccountBalances} from '../supabase/functions/_shared/provider-balances.ts';
 import {invalidateProviderRead} from '../supabase/functions/_shared/provider-read-cache.ts';
 const assert=(value:unknown,message='Assertion failed')=>{if(!value)throw new Error(message)};
@@ -204,4 +204,74 @@ Deno.test('exact HeroSMS HTTP404 no-number rejection falls back, while extra rec
   await smsBuy('wa',0.3,undefined,async reply=>{replies.push(reply)});equal(paid,['hero','daisy']);equal(replies[0].provider,'herosms');
   ambiguous=true;await rejects(()=>smsBuy('wa',0.3));equal(paid,['hero','daisy','hero']);
  });
+});
+
+Deno.test('SMS fallback journals every paid send, binds each response, and stops when the second outcome is unknown',async()=>{
+ const events:any[]=[];let uncertain=false;const paid:string[]=[];
+ await mock({DAISYSMS_IO_API_KEY:'synthetic-daisy',GETATEXT_API_KEY:'synthetic-getatext'},async(input)=>{
+  const u=new URL(String(input));
+  if(u.hostname==='daisysms.io'){
+   if(u.searchParams.get('action')==='getPricesVerification')return json({wa:{187:{price:0.2,count:3}}});
+   paid.push('daisy');events.push('send:daisy');return new Response('NO_NUMBERS');
+  }
+  if(u.pathname.endsWith('/prices-info'))return json({prices:[{api_name:'whatsapp',service_name:'WhatsApp',price:0.3,stock:3}]});
+  paid.push('getatext');events.push('send:getatext');if(uncertain)throw new Error('lost response');return json({id:42,number:'15550000001',price:'0.3'},201);
+ },async()=>{
+  const attempts:any[]=[],replies:any[]=[];
+  await smsBuy('wa',0.3,undefined,async reply=>{replies.push(reply)},async attempt=>{attempts.push(attempt);events.push('journal:'+attempt.provider)});
+  equal(paid,['daisy','getatext']);assert(attempts[0].attempt_id!==attempts[1].attempt_id);equal(replies.map(r=>r.attempt_id),attempts.map(a=>a.attempt_id));
+  equal(events,['journal:daisysms_io','send:daisy','journal:getatext','send:getatext']);
+  uncertain=true;await rejects(()=>smsBuy('wa',0.3,undefined,async()=>{},async()=>{}));equal(paid,['daisy','getatext','daisy','getatext']);
+  const before=paid.length;await rejects(()=>smsBuy('wa',0.3,undefined,undefined,async()=>{throw new Error('journal unavailable')}));equal(paid.length,before);
+ });
+});
+Deno.test('explicit local SMS service or key refusals fall back while ambiguous replies remain final',async()=>{
+ for(const reply of ['BAD_SERVICE','BAD_KEY','TOO_MANY_ACTIVE_RENTALS']){
+  const paid:string[]=[];
+  await mock({DAISYSMS_IO_API_KEY:'synthetic-daisy',GETATEXT_API_KEY:'synthetic-getatext'},async(input)=>{
+   const u=new URL(String(input));if(u.hostname==='daisysms.io'){if(u.searchParams.get('action')==='getPricesVerification')return json({wa:{187:{price:0.2,count:3}}});paid.push('daisy');return new Response(reply)}
+   if(u.pathname.endsWith('/prices-info'))return json({prices:[{api_name:'whatsapp',service_name:'WhatsApp',price:0.3,stock:3}]});paid.push('getatext');return json({id:2,number:'15550000002',price:'0.3'},201);
+  },async()=>{await smsBuy('wa',0.3);equal(paid,['daisy','getatext'])});
+ }
+});
+
+Deno.test('GetAText code polling uses verified compatible endpoint and shares cache across timeout budgets',async()=>{
+ let reads=0;
+ await mock({GETATEXT_API_KEY:'synthetic-getatext'},async input=>{
+  const u=new URL(String(input));equal(u.pathname,'/stubs/handler_api.php');equal(u.searchParams.get('action'),'getStatus');reads++;return new Response('STATUS_OK:123456');
+ },async()=>{const ref=smsReference('getatext','111');equal(await smsStatus(ref,3000),{status:'ok',code:'123456'});equal(await smsStatus(ref,12000),{status:'ok',code:'123456'});equal(reads,1)});
+});
+Deno.test('GetAText handler expiry alone never authorizes a refund; explicit REST cancellation does',async()=>{
+ let restStatus='expired';const paths:string[]=[];
+ await mock({GETATEXT_API_KEY:'synthetic-getatext'},async input=>{
+  const u=new URL(String(input));paths.push(u.pathname);return u.pathname==='/stubs/handler_api.php'?new Response('STATUS_CANCEL'):json({status:restStatus,code:null,codes:[],errors:null});
+ },async()=>{const ref=smsReference('getatext','222');await rejects(()=>smsStatus(ref));restStatus='cancelled';equal(await smsStatus(ref),{status:'cancelled'});equal(paths,['/stubs/handler_api.php','/api/v1/rental-status','/stubs/handler_api.php','/api/v1/rental-status'])});
+});
+Deno.test('confirmed customer cancellation updates pinned supplier telemetry without another paid send',async()=>{
+ const events:any[]=[];const admin={rpc:async(name:string,args:any)=>{equal(name,'record_sms_provider_delivery');events.push(args);return {data:true,error:null}}};
+ await mock({GETATEXT_API_KEY:'synthetic-getatext'},async input=>{equal(new URL(String(input)).pathname,'/api/v1/cancel-rental');return json({status:'cancelled'})},async()=>{
+  const ref=smsReference('getatext','333');equal((await smsCancel(ref,admin)).cancelled,true);equal(events.length,1);equal(events[0].p_provider,'getatext');equal(events[0].p_kind,'cancelled');equal(events[0].p_activation_ref,ref);
+ });
+});
+
+Deno.test('GetAText documented account/service/maintenance refusals advance, but contradictory allocation fields stop fallback',async()=>{
+ for(const [status,errors] of [[403,'Wrong Api Key or User is restricted'],[404,'Service not found'],[503,'Service is under maintenance']] as const){
+  let ambiguous=false;const paid:string[]=[];
+  await mock({GETATEXT_API_KEY:'synthetic-getatext',DAISYSMS_IO_API_KEY:'synthetic-daisy'},async input=>{
+   const u=new URL(String(input));if(u.hostname==='daisysms.io'){if(u.searchParams.get('action')==='getPricesVerification')return json({wa:{187:{price:0.3,count:3}}});paid.push('daisy');return new Response('ACCESS_NUMBER:1:15550000001',{headers:{'X-Price':'0.3'}})}
+   if(u.pathname.endsWith('/prices-info'))return json({prices:[{api_name:'whatsapp',service_name:'WhatsApp',price:0.2,stock:3}]});paid.push('getatext');return json({errors,...(ambiguous?{id:42}: {})},status);
+  },async()=>{await smsBuy('wa',0.3);equal(paid,['getatext','daisy']);ambiguous=true;await rejects(()=>smsBuy('wa',0.3));equal(paid,['getatext','daisy','getatext'])});
+ }
+});
+Deno.test('SMSBus documented stock, pending-limit and account refusals advance, while receipt-bearing errors stop',async()=>{
+ for(const code of [50002,50104,50201,50208,50214,401]){
+  let ambiguous=false;const paid:string[]=[];
+  await mock({SMSBUS_API_KEY:'synthetic-bus',GETATEXT_API_KEY:'synthetic-getatext'},async input=>{
+   const u=new URL(String(input));if(u.hostname==='getatext.com'){if(u.pathname.endsWith('/prices-info'))return json({prices:[{api_name:'whatsapp',service_name:'WhatsApp',price:0.3,stock:3}]});paid.push('getatext');return json({id:42,number:'15550000001',price:0.3},201)}
+   if(u.pathname.endsWith('/list/countries'))return json({code:200,data:[{id:5,code:'us',title:'United States'}]});
+   if(u.pathname.endsWith('/list/projects'))return json({code:200,data:[{id:55,title:'WhatsApp'}]});
+   if(u.pathname.endsWith('/list/prices'))return json({code:200,data:[{project_id:55,cost:0.2,total_count:2}]});
+   paid.push('smsbus');return json({code,message:'Documented refusal',...(ambiguous?{data:{request_id:4,number:'15550000004'}}:{})});
+  },async()=>{await smsBuy('wa',0.3);equal(paid,['smsbus','getatext']);ambiguous=true;await rejects(()=>smsBuy('wa',0.3));equal(paid,['smsbus','getatext','smsbus'])});
+ }
 });

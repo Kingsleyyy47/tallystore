@@ -59,6 +59,7 @@ function fixture(options = {}) {
           const row = matching()[0]
           if (!update) return { data: row ? fresh(row) : null, error: null }
           assert.ok(row, 'update must target an existing owned order')
+          if(update.provider_payload?.current_attempt&&options.journalFailure&&update.provider_payload.current_attempt.attempt_id==='attempt-second')return {data:null,error:{code:'SYNTHETIC_JOURNAL_FAILURE'}}
           const savingReply = !!update.last_provider_response?.allocation_reply && !update.last_provider_response?.allocation_failure
           state.trace.push(savingReply ? 'save-private-reply' : update.error_code ? 'save-allocation-failure' : 'activate-order')
           if (savingReply && options.captureFailure) return { data: null, error: { code: 'SYNTHETIC_CAPTURE_FAILURE' } }
@@ -79,6 +80,7 @@ function fixture(options = {}) {
   }
   const globals = {
     URL, Headers, Response, AbortController, TextDecoder, Uint8Array, setTimeout, clearTimeout, DaisySmsError,
+    ProviderDeclined:contract.exports.ProviderDeclined,
     DEFAULT_DAISY_BASE: 'https://supplier.fixture.invalid/handler_api.php',
     Deno: { env: { get: () => undefined } },
     fetch: async url => {
@@ -120,7 +122,18 @@ function fixture(options = {}) {
     json: (body, status = 200) => ({ body, status }),
   }
   globals.providerFetch=globals.fetch
-  globals.smsProvidersConfigured=()=>options.preflightFails?['daisysms_io']:[]
+  globals.smsProvidersConfigured=()=>options.preflightFails||options.unified?['daisysms_io']:[]
+  globals.smsBuy=async(_service,_cap,_admin,onReply,onAttempt)=>{
+    for(const [provider,attempt_id] of [['daisysms_io','attempt-first'],['getatext','attempt-second']]){
+      await onAttempt({provider,service_id:service,attempt_id,started_at:new Date().toISOString()})
+      const row=state.rows.at(-1);assert.equal(row.provider_payload.current_attempt.attempt_id,attempt_id)
+      assert.equal(row.last_provider_response.allocation_reply,null,'Prior rejection must be cleared before another paid send')
+      state.paid++
+      if(attempt_id==='attempt-second'&&options.unknownSecond)throw new Error('Supplier response lost')
+      await onReply({provider,attempt_id,status:200,bodyComplete:true,text:attempt_id==='attempt-first'?'NO_NUMBERS':'ACCESS_NUMBER:42:15551234567',headers:new Headers()})
+    }
+    return {activationId:'p1:getatext:42',phoneNumber:'15551234567',priceUsd:0.3}
+  }
   const actual = vm.runInNewContext(`${code}\n({ handleCreateOtp })`, globals)
   return {
     state,
@@ -236,5 +249,23 @@ for(const [httpStatus,reply] of [[404,JSON.stringify({title:'NO_NUMBERS',details
 {
   const f=fixture({httpStatus:404,reply:JSON.stringify({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later',activation_id:'possible-paid-receipt'})});const result=await f.invoke()
   assert.equal(result.status,202);assert.equal(f.state.refunds,0);groups++
+}
+{
+ const f=fixture({unified:true,unknownSecond:true});const result=await f.invoke()
+ assert.equal(result.status,202);assert.deepEqual([f.state.paid,f.state.refunds],[2,0])
+ const row=f.state.rows.at(-1);assert.equal(row.last_provider_response.allocation_reply,null)
+ assert.equal(row.provider_payload.current_attempt.attempt_id,'attempt-second')
+ assert.equal(row.last_provider_response.allocation_attempt_history.length,1)
+ assert.equal(row.last_provider_response.allocation_attempt_history[0].attempt_id,'attempt-first')
+ await f.invoke();assert.equal(f.state.paid,2);groups++
+}
+{
+ const f=fixture({unified:true});const result=await f.invoke();assert.equal(result.body.success,true)
+ assert.equal(privateReply(f).attempt_id,'attempt-second');assert.equal(f.state.rows.at(-1).last_provider_response.allocation_attempt_history.length,1)
+ assert.deepEqual([f.state.paid,f.state.refunds],[2,0]);groups++
+}
+{
+ const f=fixture({unified:true,journalFailure:true});const result=await f.invoke();assert.equal(result.status,202)
+ assert.equal(f.state.paid,1,'Failed durable journal must prevent the next paid dispatch');assert.equal(f.state.refunds,0);groups++
 }
 console.log(`Actual SMS allocation evidence/customer guard: ${groups} synthetic scenario groups passed`)

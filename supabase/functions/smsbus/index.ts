@@ -348,7 +348,7 @@ async function daisyRequest(
   apiKey: string,
   params: Record<string, string>,
   timeoutMs = 12_000,
-  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean; provider?: string }) => Promise<void>,
+  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean; provider?: string; attempt_id?: string }) => Promise<void>,
 ): Promise<{ text: string; headers: Headers }> {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12_000) throw new DaisySmsError('INVALID_RESPONSE', 'SMS service deadline is invalid')
   const url = new URL(Deno.env.get('DAISYSMS_BASE_URL') || DEFAULT_DAISY_BASE)
@@ -644,10 +644,11 @@ async function daisyGetNumber(
   serviceCode: string,
   maxPriceUsd?: number,
   admin?: SupabaseAdmin,
-  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean; provider?: string }) => Promise<void>,
+  onReply?: (reply: { text: string; headers: Headers; status: number; bodyComplete: boolean; provider?: string; attempt_id?: string }) => Promise<void>,
+  onAttempt?: (attempt:{provider:string;service_id:string;attempt_id:string;started_at:string})=>Promise<void>,
 ): Promise<{ activationId: string; phoneNumber: string; priceUsd?: number }> {
   if (smsProvidersConfigured().length) {
-    try { return await smsBuy(serviceCode, maxPriceUsd ?? 0, admin, onReply) }
+    try { return await smsBuy(serviceCode, maxPriceUsd ?? 0, admin, onReply, onAttempt) }
     catch (error) { if (error instanceof ProviderDeclined) throw new DaisySmsError(error.code, 'SMS service is temporarily unavailable. Please refresh and try again.'); throw error }
   }
   const params: Record<string, string> = { action: 'getNumber', service: serviceCode }
@@ -694,8 +695,8 @@ async function daisyMarkDone(apiKey: string, activationId: string) {
   await daisyGet(apiKey, { action: 'setStatus', id: activationId, status: '6' })
 }
 
-async function daisyCancelNumber(apiKey: string, activationId: string) {
-  if (parseSmsReference(activationId)) return smsCancel(activationId)
+async function daisyCancelNumber(apiKey: string, activationId: string, admin?:SupabaseAdmin) {
+  if (parseSmsReference(activationId)) return smsCancel(activationId,admin)
   const text = await daisyGet(apiKey, { action: 'setStatus', id: activationId, status: '8' })
   return { cancelled: text === 'ACCESS_CANCEL', response: text }
 }
@@ -1811,6 +1812,7 @@ async function handleCreateOtp(admin: SupabaseAdmin, userId: string, body: Recor
       // retain the API key, request URL or arbitrary response headers.
       allocationReply = {
         provider: reply.provider || 'daisysms', action: 'getNumber', http_status: reply.status,
+        ...(reply.attempt_id?{attempt_id:reply.attempt_id}:{}),
         body_complete: reply.bodyComplete,
         body: reply.text.replaceAll(key, '[redacted-api-key]'),
         price_header: reply.headers.get('x-price')?.slice(0, 128).replaceAll(key, '[redacted-api-key]') || null,
@@ -1822,6 +1824,19 @@ async function handleCreateOtp(admin: SupabaseAdmin, userId: string, body: Recor
         .is('refunded_at', null).select('*').maybeSingle()
       if (recordError || !recordedOrder) throw new Error('SMS allocation evidence could not be recorded')
       order = recordedOrder
+    }, async attempt => {
+      // A paid attempt cannot begin until its identity is durable. Preserve
+      // earlier replies for audit but clear the current proof before fallback.
+      const history=Array.isArray(order.last_provider_response?.allocation_attempt_history)?order.last_provider_response.allocation_attempt_history:[];
+      const previous=order.last_provider_response?.allocation_reply;
+      allocationReply=null;
+      const response={...(order.last_provider_response||{}),allocation_reply:null,
+        allocation_attempt_history:previous?[...history,previous].slice(-8):history};
+      const {data:recorded,error:recordError}=await admin.from('sms_orders').update({
+        provider_payload:{...(order.provider_payload||{}),current_attempt:attempt},last_provider_response:response,
+      }).eq('id',order.id).eq('user_id',userId).eq('status','processing').is('refunded_at',null).select('*').maybeSingle();
+      if(recordError||!recorded)throw new Error('SMS allocation attempt could not be recorded');
+      order=recorded;
     })
     const effectiveProviderUsd = number.priceUsd ?? svc.provider_cost_usd
     const effectivePricing = priceSmsService(effectiveProviderUsd, exchangeRate, svc, globalMarginNgn, roundAutoPricesToNearestTen === true, svc.owner_markup_rule,smsCountryFromCode(serviceCode))
@@ -1891,7 +1906,7 @@ async function handleCreateOtp(admin: SupabaseAdmin, userId: string, body: Recor
   } catch (err) {
     if (number?.activationId) {
       try {
-        providerCancellationConfirmed = (await daisyCancelNumber(key, number.activationId)).cancelled
+        providerCancellationConfirmed = (await daisyCancelNumber(key, number.activationId,admin)).cancelled
       } catch { /* keep the debit until the provider outcome is established */ }
     }
     const definitiveAllocationDecline = err instanceof DaisySmsError && [
@@ -2075,7 +2090,7 @@ async function handleCancelOtp(admin: SupabaseAdmin, userId: string, body: Recor
   if (providerStatus?.status === 'ok') return await handleCheckOtp(admin, userId, body)
   if (!providerStatus) return json({ success: false, code: 'SMS_OUTCOME_REVIEW_REQUIRED', error: 'The provider no longer finds this activation. Support must review the original charge.', data: publicSmsOrder(order) }, 202)
 
-  const cancelResult = await daisyCancelNumber(key, order.provider_request_id)
+  const cancelResult = await daisyCancelNumber(key, order.provider_request_id,admin)
   if (cancelResult.response === 'NO_ACTIVATION') {
     return json({ success: false, code: 'SMS_OUTCOME_REVIEW_REQUIRED', data: publicSmsOrder(order) }, 202)
   }
@@ -2203,7 +2218,7 @@ async function handleAdminCancelSmsOrder(admin: SupabaseAdmin, userId: string, b
     return json({ success: true, data: adminSmsOrderSummary(cancelled) })
   }
   if (!status || status.status === 'ok') return json({ success: false, code: 'SMS_OUTCOME_REVIEW_REQUIRED', error: 'Provider outcome requires review; no refund was issued.' }, 202)
-  const cancellation = await daisyCancelNumber(key, order.provider_request_id)
+  const cancellation = await daisyCancelNumber(key, order.provider_request_id,admin)
   if (!cancellation.cancelled) return json({ success: false, code: 'SMS_OUTCOME_REVIEW_REQUIRED' }, 202)
   const cancelled = await cancelSmsOrderAndRefund(admin, order, 'ACCESS_CANCEL', 'admin_cancelled', `Admin refund for cancelled SMS order: ${order.reference}`, 'sms_admin', userId)
   return json({ success: true, data: adminSmsOrderSummary(cancelled) })
@@ -2246,7 +2261,7 @@ async function handleAdminAutoCancelStale(admin: SupabaseAdmin, userId: string) 
         continue
       }
       if (!status || status.status === 'ok') { reviewCount++; continue }
-      const cancellation = await daisyCancelNumber(key, order.provider_request_id)
+      const cancellation = await daisyCancelNumber(key, order.provider_request_id,admin)
       if (!cancellation.cancelled) { reviewCount++; continue }
       await cancelSmsOrderAndRefund(admin, order, 'ACCESS_CANCEL', 'admin_auto_cancel_stale', `Auto-refund for stale SMS order: ${order.reference}`, 'sms_admin', userId)
       cancelled.push(order.reference)
@@ -2347,12 +2362,16 @@ async function handleSweepStaleSms(admin: SupabaseAdmin) {
         await cancelSmsOrderAndRefund(admin, order, 'STATUS_CANCEL', 'scheduled_provider_cancelled', `Refund for cancelled SMS order: ${order.reference}`)
         cancelled++; continue
       }
-      // Keep early status checks so a provider expiry/cancellation or a code
-      // is captured promptly. Only force-cancel a still-waiting activation
-      // after the customer's full 30-minute window has elapsed.
-      const ageMs = Date.now() - new Date(order.created_at).getTime()
-      if (!Number.isFinite(ageMs) || ageMs < 30 * 60 * 1000) continue
-      const cancellation = await daisyCancelNumber(key, order.provider_request_id)
+      // Honour the same deadline displayed to this customer. Waiting a fixed
+      // 30 minutes could let a 30-minute supplier rental expire before we can
+      // obtain a cancellation/refund acknowledgement. Legacy rows without a
+      // valid deadline retain the previous 30-minute maximum.
+      const createdAt=new Date(order.created_at).getTime()
+      const displayedEnd=new Date(order.expires_at||'').getTime()
+      const cancelAt=Number.isFinite(displayedEnd)&&displayedEnd>createdAt
+        ?Math.min(displayedEnd,createdAt+30*60*1000):createdAt+30*60*1000
+      if (!Number.isFinite(cancelAt)||Date.now()<cancelAt) continue
+      const cancellation = await daisyCancelNumber(key, order.provider_request_id,admin)
       if (!cancellation.cancelled) { review++; continue }
       await cancelSmsOrderAndRefund(admin, order, 'ACCESS_CANCEL', 'scheduled_no_code_cancelled', `Refund for cancelled SMS order: ${order.reference}`)
       cancelled++

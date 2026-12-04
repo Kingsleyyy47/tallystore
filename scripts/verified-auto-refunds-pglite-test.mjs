@@ -106,6 +106,7 @@ try {
   await db.exec(`CREATE TABLE public.smm_orders(id uuid PRIMARY KEY,user_id uuid,reference text,external_order_id integer,status text,quantity integer,amount_ngn numeric,panel_response jsonb,created_at timestamptz,completed_at timestamptz,updated_at timestamptz);
   CREATE TABLE public.smm_delivery_observations(id uuid PRIMARY KEY,external_order_id integer,provider text,supplier_status text,snapshot jsonb,legacy_held boolean DEFAULT false,observed_at timestamptz DEFAULT now());`)
   await db.exec(readFileSync('supabase/migrations/20261203004000_verified_sms_smm_auto_refunds.sql','utf8'))
+  await db.exec(readFileSync('supabase/migrations/20261204001000_sms_attempt_bound_recovery.sql','utf8'))
   const seedBoost=async(n,opts={})=>{
     await db.query(`INSERT INTO public.smm_orders VALUES($1,$2,$3,123,'processing',10,100,'{}',now()-interval '1 day',NULL,now())`,[oid(2000+n),customer,`SMM-TEST-${n}`]);
     await db.query(`INSERT INTO public.transactions(id,user_id,type,amount,status,currency,balance_type,reference,idempotency_key,metadata) VALUES($1,$2,'purchase',-100,'completed','NGN','wallet',$3,$4,$5::jsonb)`,[oid(3000+n),customer,`SMM-TEST-${n}`,`smm:purchase:${n}`,JSON.stringify(opts.untrusted?{}:{trusted_principal_authorized:'true',trusted_principal_debit_amount:'100'})]);
@@ -130,8 +131,9 @@ try {
   const beforeFailure=await balance();await assert.rejects(()=>refund(11),/LEGACY_FINANCIAL_OBLIGATION_QUARANTINED/);assert.equal((await totalRefunds(11)).n,0);assert.equal(await balance(),beforeFailure);checks++
   await seed(50,{status:'processing',activation:null,phone:null});
   const stamp=(await db.query('SELECT created_at FROM public.sms_orders WHERE id=$1',[oid(50)])).rows[0].created_at
-  const reply={provider:'herosms',action:'getNumber',body_complete:true,http_status:404,observed_at:new Date(new Date(stamp).getTime()+1000).toISOString(),body:JSON.stringify({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later'})}
+  const reply={provider:'herosms',attempt_id:'current-proof',action:'getNumber',body_complete:true,http_status:404,observed_at:new Date(new Date(stamp).getTime()+1000).toISOString(),body:JSON.stringify({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later'})}
   await db.query(`UPDATE public.sms_orders SET last_provider_response=$2::jsonb WHERE id=$1`,[oid(50),JSON.stringify({allocation_reply:reply})]);
+  await db.query(`UPDATE public.sms_orders SET provider_payload=provider_payload||$2::jsonb WHERE id=$1`,[oid(50),JSON.stringify({current_attempt:{attempt_id:'current-proof',provider:'herosms'}})]);
   const smsRefund=async n=>(await db.query('SELECT public.refund_sms_saved_rejection($1) result',[oid(n)])).rows[0].result
   assert.equal((await smsRefund(50)).refunded,true);assert.equal((await smsRefund(50)).idempotent_replay,true);checks++
   await seed(51,{status:'processing',activation:null,phone:null});await db.query(`UPDATE public.sms_orders SET last_provider_response=$2::jsonb WHERE id=$1`,[oid(51),JSON.stringify({allocation_reply:{...reply,body:JSON.stringify({title:'NO_NUMBERS',details:'Numbers Not Found. Try Later',activation_id:'possible-paid-receipt'})}})]);assert.equal((await smsRefund(51)).success,false);checks++
@@ -146,5 +148,12 @@ try {
   await seedBoost(15);
   await db.query(`INSERT INTO public.transactions(id,user_id,type,amount,status,currency,balance_type,reference,idempotency_key,metadata) VALUES($1,$2,'refund',100,'completed','NGN','wallet','REFUND-SMM-TEST-15','conflicting-credit',$3::jsonb)`,[oid(4015),customer,JSON.stringify({source_debit_transaction_id:oid(3001)})]);
   assert.equal((await refund(15)).code,'REFUND_LEDGER_REVIEW_REQUIRED');assert.equal((await totalRefunds(15)).n,1);checks++
+  await seed(56,{status:'processing',activation:null,phone:null});
+  await db.query(`UPDATE public.sms_orders SET provider_payload=provider_payload||$2::jsonb,last_provider_response=$3::jsonb WHERE id=$1`,[oid(56),JSON.stringify({current_attempt:{attempt_id:'later-paid-request',provider:'getatext'}}),JSON.stringify({allocation_reply:reply,allocation_failure:{phase:'allocation',activation_id:'',response:'UNKNOWN'}})]);
+  assert.equal((await smsRefund(56)).code,'LATEST_ATTEMPT_NOT_CONFIRMED');assert.equal((await rows(56)).refunded_at,null);checks++
+  await seed(57,{status:'processing',activation:null,phone:null});
+  const noSendStamp=(await db.query('SELECT created_at FROM public.sms_orders WHERE id=$1',[oid(57)])).rows[0].created_at;
+  await db.query(`UPDATE public.sms_orders SET last_provider_response=$2::jsonb WHERE id=$1`,[oid(57),JSON.stringify({allocation_failure:{phase:'allocation',activation_id:'',response:'NO_MONEY',observed_at:new Date(new Date(noSendStamp).getTime()+1000).toISOString()}})]);
+  assert.equal((await smsRefund(57)).refunded,true);checks++
   console.log(`Verified automatic refunds SQL: ${checks} proof, amount, replay, batch isolation, ownership grants and rollback scenarios passed`)
 } catch(error){console.error(error.code||'',error.message);process.exitCode=1}finally{await db.close()}

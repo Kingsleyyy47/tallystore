@@ -51,5 +51,25 @@ try{
  const secret='x'.repeat(43);const job=await rpc('configure_provider_catalog_auto_sync',[secret]);assert.equal(job.success,true);await rpc('configure_provider_catalog_auto_sync',[secret]);
  const jobs=(await db.query('SELECT * FROM cron.jobs')).rows;assert.equal(jobs.length,1);assert.equal(jobs[0].schedule,'17 */6 * * *');assert.equal(jobs[0].command.includes(secret),false);assert.ok(jobs[0].command.includes('vault.decrypted_secrets'));
  for(const signature of ['set_sms_provider_enabled(text,boolean,uuid)','get_sms_provider_routing_state(text)','record_sms_provider_delivery(text,text,text,text,text)','claim_provider_catalog_sync()','upsert_smm_provider_catalog_batch(jsonb,jsonb)','configure_provider_catalog_auto_sync(text)'])for(const role of ['anon','authenticated'])assert.equal((await db.query('SELECT has_function_privilege($1,$2,$3) AS allowed',[role,'public.'+signature,'EXECUTE'])).rows[0].allowed,false);
+
+ await db.exec('ALTER FUNCTION public.get_sms_provider_routing_state(text) RENAME TO get_sms_provider_delivery_state');
+ await db.exec(readFileSync(new URL('../supabase/migrations/20261204002000_sms_delivery_route_cooldowns.sql',import.meta.url),'utf8'));
+ await db.exec(`INSERT INTO public.sms_provider_delivery_receipts(activation_ref,provider,product_key,allocated_at,cancelled_at)
+   SELECT 'p1:herosms:quality-'||n,'herosms','c-GB~wa',now()-interval '10 minutes',now()-interval '5 minutes' FROM generate_series(1,8)n;
+ INSERT INTO public.sms_provider_delivery_receipts(activation_ref,provider,product_key,allocated_at,cancelled_at)
+   SELECT 'p1:herosms:quick-'||n,'herosms','c-CA~wa',now()-interval '10 minutes',now()-interval '9 minutes' FROM generate_series(1,12)n;`);
+ const metric=async product=>(await rpc('get_sms_provider_routing_state',[product])).metrics.find(row=>row.provider==='herosms');
+ let gb=await metric('c-GB~wa');assert.ok(Date.parse(gb.delivery_cooldown_until)>Date.now());
+ assert.equal((await metric('c-CA~wa')).delivery_cooldown_until,null,'Quick customer cancellations cannot open delivery circuit');
+ assert.equal((await rpc('get_sms_provider_routing_state',['wa'])).metrics.some(row=>row.provider==='herosms'),false,'Country/service isolation');
+ assert.equal((await metric('c-GB~wa')).delivery_cooldown_until,gb.delivery_cooldown_until,'Reads cannot prolong cooldown');
+ await db.exec(`UPDATE public.sms_provider_delivery_receipts SET allocated_at=now()-interval '50 minutes',cancelled_at=now()-interval '40 minutes' WHERE product_key='c-GB~wa'`);
+ gb=await metric('c-GB~wa');assert.ok(Date.parse(gb.delivery_cooldown_until)<Date.now(),'Expired cooldown permits a recovery attempt');
+ await db.exec(`INSERT INTO public.sms_provider_delivery_receipts VALUES('p1:herosms:probe-failed','herosms','c-GB~wa',now()-interval '5 minutes',NULL,now())`);
+ assert.ok(Date.parse((await metric('c-GB~wa')).delivery_cooldown_until)>Date.now(),'New failed recovery attempt reopens circuit');
+ await db.exec(`INSERT INTO public.sms_provider_delivery_receipts VALUES('p1:herosms:probe-success','herosms','c-GB~wa',now()-interval '1 minute',now()+interval '1 second',NULL)`);
+ assert.equal((await metric('c-GB~wa')).delivery_cooldown_until,null,'Confirmed recovery clears poor history');
+ for(const role of ['anon','authenticated'])assert.equal((await db.query("SELECT has_function_privilege($1,'public.get_sms_provider_routing_state(text)','EXECUTE') allowed",[role])).rows[0].allowed,false);
+ console.log('Delivery routing cooldown: exact route, quick-cancel exclusion, bounded window, recovery and browser denial passed.');
  console.log('Provider operations SQL: staff-only controls/audit, idempotent delivery telemetry, maturity/quick-cancel rules, sync lease, unchanged-row suppression, disabled imports, atomic batches, vaulted cron and browser denial passed.');
 }finally{await db.close()}

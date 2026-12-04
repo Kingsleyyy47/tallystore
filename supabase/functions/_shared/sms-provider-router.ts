@@ -7,7 +7,6 @@ import {
   smsNoBalanceReply,
   smsNoNumbersReply,
   smsProductName,
-  tryProductFallback,
 } from "./provider-contract.ts";
 import { SERVICE_NAMES } from "./daisysms-client.ts";
 import {smsProviderFunding,smsOfferFunded} from './sms-provider-funding.ts';
@@ -202,6 +201,12 @@ async function handler(
     url.searchParams.set(key, String(value));
   }
   if(params.action==='getCountries'||params.action==='getServicesList')return providerRead(`sms-metadata:${provider}:${String(params.action)}:${String(params.country||'')}`,300_000,async()=>{const result=await providerHttp(url,{},undefined,timeoutMs);assertRead(result);return result});
+  return providerHttp(url,{},undefined,timeoutMs);
+}
+function getATextStatus(id:string,timeoutMs:number) {
+  const url=new URL('https://getatext.com/stubs/handler_api.php');
+  url.searchParams.set('api_key',credential('getatext'));
+  url.searchParams.set('action','getStatus');url.searchParams.set('id',id);
   return providerHttp(url,{},undefined,timeoutMs);
 }
 async function json(provider: Provider, path: string, body?: unknown, timeoutMs=20_000) {
@@ -542,6 +547,8 @@ function declineText(text: string) {
   if (text === "MAX_PRICE_EXCEEDED") {
     throw new ProviderDeclined("MAX_PRICE_EXCEEDED");
   }
+  if (text === "TOO_MANY_ACTIVE_RENTALS") throw new ProviderDeclined("NO_NUMBERS");
+  if (text === "BAD_SERVICE") throw new ProviderDeclined("BAD_SERVICE");
   if (text === "BAD_KEY") throw new ProviderDeclined("BAD_KEY");
 }
 function receipt(
@@ -569,11 +576,13 @@ function receipt(
 async function buyOffer(
   offer: SmsOffer,
   maxPrice: number,
-  onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean;provider?:string})=>Promise<void>,
+  onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean;provider?:string;attempt_id?:string})=>Promise<void>,
+  beforeSend?:()=>Promise<void>,
 ): Promise<SmsReceipt> {
   if (offer.price > maxPrice) throw new ProviderDeclined("MAX_PRICE_EXCEEDED");
   const provider = offer.provider;
   if (handlerBases[provider]) {
+    await beforeSend?.();
     const result = await handler(provider, {
       action: provider === "herosms" ? "getNumberV2" : "getNumber",
       service: offer.id,
@@ -605,13 +614,18 @@ async function buyOffer(
     );
   }
   if (provider === "getatext") {
+    await beforeSend?.();
     const result = await json(provider, "/rent-a-number", {
       service: offer.id,
       max_price: maxPrice,
     });
     if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
     const error = result.data?.errors;
-    if (result.status === 400 && typeof error === "string") {
+    const refusal=typeof error==='string'&&Object.keys(result.data).every(key=>key==='errors');
+    if(refusal&&result.status===403&&['Wrong Api Key or User is restricted','Auth is not presented on the request'].includes(error))throw new ProviderDeclined('BAD_KEY');
+    if(refusal&&result.status===404&&error==='Service not found')throw new ProviderDeclined('BAD_SERVICE');
+    if(refusal&&result.status===503&&error==='Service is under maintenance')throw new ProviderDeclined('NO_NUMBERS');
+    if (result.status === 400 && refusal) {
       if (
         error === "Service is out of stock" ||
         error === "Service is not available" ||
@@ -638,15 +652,13 @@ async function buyOffer(
     );
   }
   if (provider === "daisysim") {
-    const quote = await json(provider, "/prices", {
-      country: Number(offer.countryId),
-      service: offer.id,
-    });
-    assertRead(quote);
+    let quote;
+    try{quote=await json(provider,"/prices",{country:Number(offer.countryId),service:offer.id});assertRead(quote)}catch{throw new ProviderDeclined("NO_NUMBERS")}
     const tier = values(quote.data?.data?.tiers).find((row) =>
       Number(row.available) > 0 && Number(row.price) <= maxPrice
     );
     if (!tier) throw new ProviderDeclined("NO_NUMBERS");
+    await beforeSend?.();
     const result = await json(provider, "/purchase", {
       country: Number(offer.countryId),
       service: offer.id,
@@ -660,9 +672,6 @@ async function buyOffer(
           "NO_NUMBERS_AVAILABLE",
           "NO_PRICES",
           "PROVIDER_DISABLED",
-          "CONCURRENT_ERROR",
-          "SERVER_ERROR",
-          "RATE_LIMITED",
         ].includes(result.data.code)
       ) throw new ProviderDeclined("NO_NUMBERS");
       if (result.data.code === "INSUFFICIENT_BALANCE") {
@@ -685,11 +694,12 @@ async function buyOffer(
   }
   if (provider === "textverify") {
     // This API has no price ceiling. Re-read the quote immediately before send.
-    const offers = await listOffers(provider);
+    let offers;try{offers=await listOffers(provider)}catch{throw new ProviderDeclined("NO_NUMBERS")}
     const fresh = offers.find((row) => row.id === offer.id);
     if (!fresh || fresh.price > maxPrice) {
       throw new ProviderDeclined("MAX_PRICE_EXCEEDED");
     }
+    await beforeSend?.();
     const result = await json(provider, "/tn101/request-number", {
       service_key: offer.id,
     });
@@ -700,23 +710,26 @@ async function buyOffer(
     const row = result.data.data;
     return receipt(provider, row?.order_id, row?.number, Number(row?.price));
   }
-  const freshOffers = await listOffers("smsbus", offer.country);
+  let freshOffers;try{freshOffers=await listOffers("smsbus",offer.country)}catch{throw new ProviderDeclined("NO_NUMBERS")}
   const fresh = freshOffers.find((row) =>
     row.id === offer.id && row.countryId === offer.countryId
   );
   if (!fresh || fresh.count < 1) throw new ProviderDeclined("NO_NUMBERS");
   if (fresh.price > maxPrice) throw new ProviderDeclined("MAX_PRICE_EXCEEDED");
+  await beforeSend?.();
   const result = await bus("/get/number", {
     country_id: offer.countryId,
     project_id: offer.id,
   });
     if (onReply) await onReply({provider,text:result.text.replaceAll(credential(provider),"[redacted-api-key]").slice(0,32768),headers:new Headers({"x-price":result.headers.get("x-price")||""}),status:result.status,bodyComplete:true});
-  if (result.ok && [50001, 50002, 50004].includes(result.data?.code)) {
+  const refusal=result.ok&&result.data&&typeof result.data.message==='string'&&Object.keys(result.data).every(key=>['code','message'].includes(key));
+  if (refusal && [50001, 50002, 50104, 50214].includes(result.data.code)) {
     throw new ProviderDeclined("NO_NUMBERS");
   }
-  if (result.ok && result.data?.code === 50201) {
+  if (refusal && result.data.code === 50201) {
     throw new ProviderDeclined("NO_MONEY");
   }
+  if(refusal&&[401,50208].includes(result.data.code))throw new ProviderDeclined('BAD_KEY');
   if (!result.ok || result.data?.code !== 200) {
     throw new Error("SUPPLIER_OUTCOME_UNKNOWN");
   }
@@ -740,7 +753,7 @@ export async function smsPurchasePreflight(code: string, maxPrice: number, admin
   if (!rankedSmsOffers(offers, policy, code).length) throw new ProviderDeclined('NO_NUMBERS');
 }
 
-export async function smsBuy(code: string, maxPrice: number, admin?: any, onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean;provider?:string})=>Promise<void>) {
+export async function smsBuy(code: string, maxPrice: number, admin?: any, onReply?: (reply: {text:string;headers:Headers;status:number;bodyComplete:boolean;provider?:string;attempt_id?:string})=>Promise<void>, onAttempt?: (attempt:{provider:string;service_id:string;attempt_id:string;started_at:string})=>Promise<void>) {
   let policy;
   try{policy=await smsRoutingState(admin,code,true)}catch{throw new ProviderDeclined("NO_NUMBERS")}
   const countryCode = smsCountryFromCode(code);
@@ -793,18 +806,35 @@ export async function smsBuy(code: string, maxPrice: number, admin?: any, onRepl
       /* Optional quote discovery must not block other matching suppliers. */
     }
   }
-  return tryProductFallback(
-    rankedSmsOffers(offers,policy,code),
-    async(offer)=>{
-      try{if(policy.routing_strategy==='cheapest_funded'&&!smsOfferFunded(offer.provider,offer.price,await smsProviderFunding([offer.provider],true)))throw new ProviderDeclined('NO_MONEY');const result=await buyOffer(offer,maxPrice,onReply);await recordSmsProviderEvent(admin,offer.provider,code,'accepted',result.activationId);return result}
-      catch(error){await recordSmsProviderEvent(admin,offer.provider,code,error instanceof ProviderDeclined?(error.code==='NO_NUMBERS'?'no_stock':'declined'):'unknown');throw error}
-    },
-  );
+  const telemetry:Promise<void>[]=[];
+  try {
+    // SMS-specific definitive key/service refusals can try another already
+    // matched provider; a timeout or unknown paid result still stops at once.
+    let last:ProviderDeclined=new ProviderDeclined('NO_NUMBERS');
+    for(const offer of rankedSmsOffers(offers,policy,code)) {
+      let attemptId:string|undefined;
+      try {
+        if(policy.routing_strategy==='cheapest_funded'&&!smsOfferFunded(offer.provider,offer.price,await smsProviderFunding([offer.provider],true)))throw new ProviderDeclined('NO_MONEY');
+        const result=await buyOffer(offer,maxPrice,async reply=>{if(onReply)await onReply({...reply,attempt_id:attemptId})},async()=>{
+          attemptId=crypto.randomUUID();
+          if(onAttempt)await onAttempt({provider:offer.provider,service_id:offer.id,attempt_id:attemptId,started_at:new Date().toISOString()});
+        });
+        telemetry.push(recordSmsProviderEvent(admin,offer.provider,code,'accepted',result.activationId));
+        return result;
+      } catch(error) {
+        telemetry.push(recordSmsProviderEvent(admin,offer.provider,code,error instanceof ProviderDeclined?(error.code==='NO_NUMBERS'?'no_stock':'declined'):'unknown'));
+        if(!(error instanceof ProviderDeclined))throw error;
+        last=error;
+      }
+    }
+    throw last;
+  } finally {await Promise.allSettled(telemetry)}
 }
 async function fetchSmsStatus(reference: string, timeoutMs: number): Promise<SmsStatus> {
   const parsed = parseSmsReference(reference);
   if (!parsed) throw new Error("SUPPLIER_REFERENCE_INVALID");
   const { provider, id } = parsed;
+  const started=Date.now();
   if (handlerBases[provider]) {
     const result = await handler(provider, { action: "getStatus", id },timeoutMs);
     if(result.status===429||result.text==="RATE_LIMIT_EXCEEDED")throw new Error("SUPPLIER_RATE_LIMITED");
@@ -829,6 +859,14 @@ async function fetchSmsStatus(reference: string, timeoutMs: number): Promise<Sms
     // Expiry and not-found do not prove a supplier refund.
     throw new Error("SUPPLIER_STATUS_UNAVAILABLE");
   }
+  if(provider==='getatext'){
+    // This documented read endpoint has its own higher polling allowance.
+    // A handler expiry is NOT refund proof: verify terminal states with the
+    // original REST endpoint below, which explicitly distinguishes cancellation.
+    const result=await getATextStatus(id,Math.max(1,Math.floor(timeoutMs/2))).catch(()=>null);
+    if(result?.ok&&result.text.startsWith('STATUS_OK:')&&result.text.slice(10).trim())return {status:'ok',code:result.text.slice(10)};
+    if(result?.ok&&/^STATUS_WAIT_(CODE|RETRY|RESEND)/.test(result.text))return {status:'waiting'};
+  }
   const result = await json(
     provider,
     provider === "getatext"
@@ -837,8 +875,9 @@ async function fetchSmsStatus(reference: string, timeoutMs: number): Promise<Sms
       ? `/check/${encodeURIComponent(id)}`
       : `/tn101/get-number-details?order_id=${encodeURIComponent(id)}`,
     provider === "getatext" ? { id } : undefined,
-    timeoutMs,
+    provider === "getatext" ? Math.max(1,timeoutMs-(Date.now()-started)) : timeoutMs,
   );
+  if(result.status===429)throw new Error('SUPPLIER_RATE_LIMITED');
   assertRead(result);
   const row = result.data?.data ?? result.data;
   const code = row?.code ?? row?.pin;
@@ -860,7 +899,7 @@ async function fetchSmsStatus(reference: string, timeoutMs: number): Promise<Sms
   }
   throw new Error("SUPPLIER_STATUS_UNAVAILABLE");
 }
-export async function smsCancel(reference: string) {
+export async function smsCancel(reference: string,admin?:any) {
   invalidateProviderRead(`sms-status:${reference}`);
   const parsed = parseSmsReference(reference);
   if (!parsed) throw new Error("SUPPLIER_REFERENCE_INVALID");
@@ -899,6 +938,7 @@ export async function smsCancel(reference: string) {
       cancelled = (await smsStatus(reference)).status === "cancelled";
     }
   }
+  if(cancelled)await recordSmsProviderEvent(admin,provider,null,'cancelled',reference);
   return {
     cancelled,
     response: cancelled ? "ACCESS_CANCEL" : "CANCELLATION_UNCONFIRMED",
@@ -940,8 +980,52 @@ export async function smsCatalogue(force=false,admin?:any,countryCode="US") {
 }
 
 export async function smsStatus(reference:string,timeoutMs=12_000,admin?:any):Promise<SmsStatus> {
-  const result=await providerRead(`sms-status:${reference}:${timeoutMs}`,3000,()=>fetchSmsStatus(reference,timeoutMs));
+  // Customer and scheduled reads share one flight even with different budgets.
+  const result=await providerRead(`sms-status:${reference}`,3000,()=>fetchSmsStatus(reference,timeoutMs));
   const provider=parseSmsReference(reference)?.provider;
   if(provider&&result.status!=='waiting')await recordSmsProviderEvent(admin,provider,null,result.status==='ok'?'delivered':'cancelled',reference);
   return result;
+}
+
+// Private operator diagnostic. It never writes telemetry, cancels a rental,
+// returns a phone/OTP, or performs an allocation.
+export async function inspectSmsActivation(reference:string,timeoutMs=5000) {
+  const parsed=parseSmsReference(reference);
+  if(!parsed)throw new Error('SUPPLIER_REFERENCE_INVALID');
+  const {provider,id}=parsed,started=Date.now();
+  try{
+    const reply=handlerBases[provider]?await handler(provider,{action:'getStatus',id},timeoutMs)
+      :provider==='smsbus'?await bus('/get/sms',{request_id:id},false,timeoutMs)
+      :await json(provider,provider==='getatext'?'/rental-status':provider==='daisysim'?`/check/${encodeURIComponent(id)}`:`/tn101/get-number-details?order_id=${encodeURIComponent(id)}`,provider==='getatext'?{id}:undefined,timeoutMs);
+    const row=reply.data?.data??reply.data;
+    let compatibleStatus=null;
+    if(provider==='getatext'){
+      const compatible=await getATextStatus(id,timeoutMs);
+      compatibleStatus={http_status:compatible.status,kind:compatible.text.startsWith('STATUS_OK:')?'sms_received':/^STATUS_WAIT_/.test(compatible.text)?'waiting':['STATUS_CANCEL','NO_ACTIVATION','BAD_KEY','ACCESS_REQUEST_EXCEEDED'].includes(compatible.text)?compatible.text:'other'};
+    }
+    const supplierStatus=typeof row?.status==='string'&&/^[a-zA-Z _-]{1,50}$/.test(row.status)?row.status:null;
+    const textKind=/^STATUS_OK:.+/.test(reply.text)?'sms_received':/^STATUS_WAIT_/.test(reply.text)?'waiting'
+      :['STATUS_CANCEL','NO_ACTIVATION','BAD_KEY','RATE_LIMIT_EXCEEDED'].includes(reply.text)?reply.text:'other';
+    return {provider,http_status:reply.status,duration_ms:Date.now()-started,supplier_status:supplierStatus,
+      text_kind:textKind,...(compatibleStatus?{compatible_status:compatibleStatus}:{}),has_sms:reply.ok&&(textKind==='sms_received'||(provider==='smsbus'?reply.data?.code===200&&typeof row==='string'&&!!row.trim():!reply.data?.error&&!reply.data?.errors&&!!(row?.code||row?.pin))),
+      code_count:Array.isArray(row?.codes)?row.codes.length:null,
+      error_present:!!reply.data?.error||!!reply.data?.errors,
+      result_code:provider==='smsbus'&&Number.isInteger(reply.data?.code)?reply.data.code:null,
+      result_title:typeof reply.data?.title==='string'&&/^[A-Z_]{1,50}$/.test(reply.data.title)?reply.data.title:null,
+      fields:row&&typeof row==='object'?['status','code','codes','pin','sms','messages','data','order_status','success'].filter(key=>Object.hasOwn(row,key)):[]};
+  }catch{return {provider,http_status:null,duration_ms:Date.now()-started,error_present:true,text_kind:'transport_unavailable',has_sms:false}}
+}
+export async function inspectTextVerifyReads() {
+  if(!keys.textverify())return {configured:false,reads:[]};
+  const reads=[];
+  for(const path of ['/account-details','/tn101/get-services']){
+    try{
+      const result=await json('textverify',path,undefined,5000),data=result.data?.data;
+      reads.push({path,http_status:result.status,success:result.data?.success??null,
+        challenge:result.headers.get('cf-mitigated')==='challenge',html:/^\s*(<!doctype|<html)/i.test(result.text),
+        top_fields:result.data&&typeof result.data==='object'?Object.keys(result.data).slice(0,20):[],
+        data_fields:data&&typeof data==='object'?Object.keys(data).slice(0,20):[]});
+    }catch{reads.push({path,http_status:null,transport_unavailable:true})}
+  }
+  return {configured:true,bearer_prefix:/^Bearer\s/i.test(keys.textverify()),reads};
 }

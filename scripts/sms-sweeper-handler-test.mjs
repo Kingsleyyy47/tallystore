@@ -184,6 +184,14 @@ for (const ageMs of [3 * 60_000 + 1, 29 * 60_000 + 59_999, 30 * 60_000]) {
   assert.equal(f.state.refunds, ageMs >= 30 * 60_000 ? 1 : 0)
   groups++
 }
+// The displayed 20-minute deadline must win over the legacy 30-minute cap,
+// keeping GetAText's 30-minute rental cancellable before supplier expiry.
+for(const ageMs of [20*60_000-1,20*60_000,25*60_000]){
+ const created_at=createdAgo(ageMs),expires_at=new Date(Date.parse(created_at)+20*60_000).toISOString();
+ const f=fixture([row('displayed-deadline-'+ageMs,{created_at,expires_at})],{clock:FixedDate});
+ await f.sweep();assert.equal(f.state.calls.filter(call=>call[0]==='provider-cancel').length,ageMs>=20*60_000?1:0);
+ assert.equal(f.state.refunds,ageMs>=20*60_000?1:0);groups++;
+}
 for (const status of ['cancelled', 'ok']) {
   const f = fixture([row(`early-${status}`, { created_at: createdAgo(4 * 60_000) })], { clock: FixedDate, status })
   const result = await f.sweep()

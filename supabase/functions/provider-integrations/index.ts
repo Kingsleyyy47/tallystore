@@ -3,6 +3,8 @@ import {
   smsCatalogue,
   smsProvidersConfigured,
   syncDaisySimPage,
+  inspectSmsActivation,
+  inspectTextVerifyReads,
 } from "../_shared/sms-provider-router.ts";
 import {
   configuredSmmProviders,
@@ -51,6 +53,27 @@ serve(async (req) => {
       await probe.body?.cancel()
     }
     if(internal&&body.action==='smoke_readonly'){
+      if(body.sms_audit===true){
+        const saved=await admin.from('sms_orders').select('reference,status,provider_request_id,service_id,created_at')
+          .like('provider_request_id','p1:%').gte('created_at',new Date(Date.now()-14*86400000).toISOString()).order('created_at',{ascending:false}).limit(150);
+        if(saved.error)throw new Error('SMS_AUDIT_UNAVAILABLE');
+        const countries=[...new Set(['US','GB','CA',...(saved.data||[]).map(order=>/^c-([A-Z]{2})~/.exec(order.service_id||'')?.[1]||'US')])];
+        const catalogues=[];
+        for(const country of countries){
+          const started=Date.now(),catalogue=await smsCatalogue(true,admin,country);
+          catalogues.push({country,duration_ms:Date.now()-started,products:catalogue.products.length,diagnostics:catalogue.diagnostics,
+            samples:catalogue.products.filter(product=>/^(whatsapp|telegram|facebook|instagram|tiktok)$/i.test(product.name)).map(product=>({code:product.code,name:product.name,routing:product.routing,offers:product.offers}))});
+        }
+        const counts=new Map<string,number>(),activations=[];
+        for(const order of saved.data||[]){
+          const group=`${order.provider_request_id.split(':')[1]}:${order.status}`,count=counts.get(group)||0;
+          if(count>=2)continue;counts.set(group,count+1);
+          activations.push({reference:order.reference,local_status:order.status,...await inspectSmsActivation(order.provider_request_id)});
+          // Space the diagnostic REST reads after observing account throttling.
+          if(order.provider_request_id.includes(':getatext:'))await new Promise(resolve=>setTimeout(resolve,1200));
+        }
+        return json({success:true,paid_calls:0,database_writes:0,catalogues,activations,textverify:await inspectTextVerifyReads()});
+      }
       if(body.boost_statuses===true){
         const saved=await admin.from('smm_orders').select('id,reference,external_order_id,status,amount_ngn,quantity,panel_response')
           .in('status',['pending','processing','in_progress']).not('external_order_id','is',null).order('created_at',{ascending:true}).limit(1000);
