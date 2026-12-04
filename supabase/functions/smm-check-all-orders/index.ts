@@ -1,38 +1,8 @@
+import { recordAndRefundSmmDelivery } from '../_shared/smm-verified-refund.ts'
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { routedSmmStatus, routedSmmStatuses } from '../_shared/smm-provider-router.ts'
 import { providerFetch } from '../_shared/provider-budget-fetch.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
-
-async function applyRefundTransaction(
-  supabaseAdmin: any,
-  params: {
-    userId: string
-    amount: number
-    reference: string
-    description: string
-    idempotencyKey: string
-    metadata?: Record<string, unknown>
-  },
-) {
-  const { data, error } = await supabaseAdmin.rpc('apply_wallet_transaction', {
-    p_user_id: params.userId,
-    p_type: 'refund',
-    p_amount: params.amount,
-    p_reference: params.reference,
-    p_description: params.description,
-    p_idempotency_key: params.idempotencyKey,
-    p_metadata: params.metadata || {},
-    p_currency: 'NGN',
-    p_balance_type: 'wallet',
-    p_external_payment_id: null,
-    p_created_by: null,
-  })
-
-  if (error) throw new Error(error.message || 'Wallet transaction failed')
-  const result = data as any
-  if (!result?.success) throw new Error(result?.error || 'Wallet transaction failed')
-  return result
-}
 
 // ── Inlined shared modules (dashboard deploy cannot resolve _shared/) ──────────
 
@@ -657,69 +627,16 @@ serve(async (req) => {
             updateData.completed_at = new Date().toISOString();
           }
 
-          // Handle auto-refund for cancelled/partial/failed orders
           let refundAmount = 0;
-          let refundMessage = '';
-
-          if (newStatus === 'cancelled') {
-            if (panelCharge === 0) {
-              // Full refund — panel charged nothing
-              refundAmount = parseFloat(order.amount_ngn) || 0;
-              refundMessage = `Auto-refund for cancelled SMM order (panel charge: $0)`;
-            }
-          } else if (newStatus === 'partial') {
-            // Partial refund based on undelivered quantity
-            const totalRemains = panelRemains;
-            if (totalRemains > 0 && order.quantity > 0) {
-              const undeliveredRatio = totalRemains / order.quantity;
-              refundAmount = Math.floor(parseFloat(order.amount_ngn) * undeliveredRatio);
-              refundMessage = `Auto-refund for partial SMM order (${totalRemains}/${order.quantity} undelivered)`;
-            }
-          } else if (newStatus === 'failed') {
-            // Full refund for failed orders
-            refundAmount = parseFloat(order.amount_ngn) || 0;
-            refundMessage = `Auto-refund for failed SMM order`;
+          if (['cancelled','partial','failed'].includes(newStatus)) {
+            const refunded=await recordAndRefundSmmDelivery(supabaseAdmin,order,panelData);
+            refundAmount=Number(refunded.refund_amount_ngn||0);
+            if(refunded.refunded&&!refunded.idempotent_replay){totalRefunded++;totalRefundAmount+=refundAmount;}
+          } else {
+            const {error:updateError}=await supabaseAdmin.from('smm_orders').update(updateData).eq('id',order.id);
+            if(updateError)throw new Error('SMM_STATUS_SAVE_UNCONFIRMED');
           }
-
-          if (refundAmount > 0) {
-            // Check if refund was already issued (idempotency)
-            const { data: existingRefund } = await supabaseAdmin
-              .from('transactions')
-              .select('id')
-              .eq('reference', `REFUND-${order.reference}`)
-              .eq('type', 'refund')
-              .limit(1);
-
-            if (!existingRefund || existingRefund.length === 0) {
-              await applyRefundTransaction(supabaseAdmin, {
-                userId: order.user_id,
-                amount: refundAmount,
-                reference: `REFUND-${order.reference}`,
-                description: `${refundMessage}: ${order.reference}`,
-                idempotencyKey: `smm:refund:${order.id}:${newStatus}`,
-                metadata: {
-                  source: 'smm-check-all-orders',
-                  source_order_id: order.id,
-                  source_order_table: 'smm_orders',
-                  order_id: order.id,
-                  original_reference: order.reference,
-                  new_status: newStatus,
-                },
-              });
-
-              totalRefunded++;
-              totalRefundAmount += refundAmount;
-              console.log(`Auto-refunded SMM order after ${newStatus} status.`);
-            }
-          }
-
-          const { error: updateError } = await supabaseAdmin
-            .from('smm_orders')
-            .update(updateData)
-            .eq('id', order.id);
-          if (updateError) throw new Error(`Could not update SMM order: ${updateError.message}`);
           totalUpdated++;
-          console.log(`SMM order status changed: ${order.status} -> ${newStatus}`);
 
           if (['cancelled', 'failed', 'partial'].includes(newStatus)) {
             await recordRevenueEvent(supabaseAdmin, {

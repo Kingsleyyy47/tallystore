@@ -59,6 +59,7 @@ function fixture(rows, options = {}) {
       }
     },
     async rpc(name, args) {
+      if(name==='auto_refund_verified_orders'){assert.equal(args.p_sms_order_ids,null);assert.deepEqual(Array.from(args.p_smm_order_ids),[]);return {data:{success:true,refunds_issued:0,review_count:0},error:null}}
       assert.equal(name, 'cancel_sms_order_and_refund')
       const current = state.rows.get(args.p_order_id)
       assert.equal(current.last_provider_response.sms_cancellation.response, args.p_evidence.response,
@@ -75,6 +76,7 @@ function fixture(rows, options = {}) {
     daisyGetStatus: async (_key, _id, timeoutMs) => {
       state.calls.push(['status', timeoutMs])
       assert.equal(timeoutMs, 3000, 'scheduled supplier reads must use the bounded read timeout')
+      if (options.statusTransportFailure) throw new Error('SUPPLIER_STATUS_UNAVAILABLE')
       if (options.noActivation) throw new DaisySmsError('NO_ACTIVATION', 'synthetic')
       if (options.rateLimited) throw new DaisySmsError('RATE_LIMIT_EXCEEDED', 'synthetic')
       return { status: options.status || 'waiting' }
@@ -283,4 +285,9 @@ groups++
 
 assert.ok(!actualSmsFunctions(source, ['handleSweepStaleSms']).includes('daisyGetNumber('),
   'sweeper must not buy a provider number')
+for(const age of [40*60_000,2*24*60*60_000]) {
+ const f=fixture([row('unconfirmed-age',{created_at:new Date(Date.now()-age).toISOString()})],{statusTransportFailure:true})
+ const result=await f.sweep();assert.equal(result.body.failed_count,1);assert.equal(f.state.refunds,0);assert.equal(f.state.paid,0)
+ assert.equal(f.state.rows.get('unconfirmed-age').error_code,age>=24*60*60_000?'SMS_OUTCOME_REVIEW_REQUIRED':null);groups++
+}
 console.log(`Actual SMS sweeper/auth: ${groups} synthetic scenario groups passed`)

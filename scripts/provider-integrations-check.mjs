@@ -1,5 +1,7 @@
 import {spawnSync} from 'node:child_process';
 const checks=[
+ ['Canonical refund handler wiring','npx',['-y','deno','test','--allow-env','--node-modules-dir=none','scripts/verified-auto-refunds-handlers-test.ts']],
+ ['Verified automatic refunds SQL','node',['scripts/verified-auto-refunds-pglite-test.mjs']],
  ['Boost delivery observations SQL','node',['scripts/smm-status-maintenance-pglite-test.mjs']],
  ['Boost delivery batching','npx',['-y','deno','test','--allow-env','--node-modules-dir=none','scripts/smm-status-maintenance-test.ts']],
  ['Fixed SMS country markups','node',['scripts/customer-sms-markup-test.mjs']],

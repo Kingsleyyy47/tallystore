@@ -2283,6 +2283,12 @@ async function handleSyncCancelled(admin: SupabaseAdmin, userId: string) {
 async function handleSweepStaleSms(admin: SupabaseAdmin) {
   let cancelled = 0, completed = 0, review = 0, failed = 0, processed = 0
   const started = Date.now()
+  // This queue contains only server-saved definitive allocation rejections.
+  // Resume a failed credit without allocating another number or refunding an
+  // uncertain send. Allocated expiries continue through provider cancellation.
+  const allocationRefunds = await admin.rpc('auto_refund_verified_orders', {p_sms_order_ids:null,p_smm_order_ids:[]})
+  if(allocationRefunds.error||allocationRefunds.data?.success!==true)failed++
+  else {cancelled+=Number(allocationRefunds.data.refunds_issued||0);review+=Number(allocationRefunds.data.review_count||0)}
   const recoveredIds = new Set<string>()
   // A cancellation acknowledgement can outlive a failed refund attempt. Resume
   // the atomic refund even when the order has an error, is already cancelled,
@@ -2353,6 +2359,15 @@ async function handleSweepStaleSms(admin: SupabaseAdmin) {
     } catch (error) {
       failed++
       if (error instanceof DaisySmsError && error.code === 'RATE_LIMIT_EXCEEDED') break
+      // Old, unconfirmable activations must not occupy every future sweep.
+      // Keep recent transient failures retryable; never infer a refund from
+      // age or a failed lookup. Saved cancellation proof still retries above.
+      if (Date.now() - new Date(order.created_at).getTime() >= 24 * 60 * 60 * 1000 && !savedSmsCancellation(order)) {
+        await admin.from('sms_orders').update({error_code:'SMS_OUTCOME_REVIEW_REQUIRED',
+          error_message:'SMS delivery could not be confirmed. This order needs review before another purchase.'})
+          .eq('id',order.id).in('status',['pending','processing','active','waiting']).is('refunded_at',null)
+        review++
+      }
       // Keep financial uncertainty visible; the staff page can safely resume a
       // persisted provider acknowledgement using the same atomic refund key.
     }
