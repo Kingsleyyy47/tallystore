@@ -25,7 +25,7 @@ names; never prefix supplier credentials with `VITE_`.
 | PocketFi | Existing durable virtual-account creation and verified deposit flow retained | `POCKETFI_PUBLIC_KEY` or `POCKETFI_API_TOKEN`, `POCKETFI_BUSINESS_ID`, webhook secret |
 | Kora | Customer checkout, saved checkout evidence, charge verification, signed webhook and one wallet credit | `KORAPAY_SECRET_KEY`, `KORAPAY_ENABLED=true`, `TALLYSTORE_SITE_ORIGIN` |
 | NOWPayments | Existing crypto quote, payment, signed callback and verified wallet settlement retained | `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`; existing feature gates still apply |
-| FragmentAPI | Existing Stars/Premium recipient, order and polling flow updated to current `.app` production endpoint | `FRAGMENTAPI_API_KEY`; legacy `ISTAR_API_KEY` and explicitly configured old hosts remain supported |
+| FragmentAPI | Existing Stars/Premium recipient, order and polling flow updated to current `.app` production endpoint | `FRAGMENTAPI_API_KEY`; legacy `ISTAR_API_KEY` remains supported; only the documented `.app` production and sandbox hosts are allowed |
 
 This does **not** claim every ancillary API feature is implemented. TextVerify's
 `tn102` and `rv202` products, DaisySMS long-term rentals and GetAText's separate
@@ -149,3 +149,18 @@ or authenticated provider acceptance.
 - [Kora checkout](https://developers.korapay.com/docs/checkout-redirect), [webhooks](https://developers.korapay.com/docs/webhooks)
 - [NOWPayments](https://documenter.getpostman.com/view/7907941/2s93JusNJt)
 - [FragmentAPI OpenAPI](https://www.fragmentapi.app/openapi.json), saved in `reference/fragmentapi.openapi.json`
+
+
+### Fragment REST V1 delivery (December 2026)
+
+Stars and Premium checkout now revalidates the recipient and selected native wallet before the customer debit. Provider requests use the stored order UUID as `Idempotency-Key`. Recipient hashes are opaque strings; short collectible usernames and hashes containing base64 characters are supported.
+
+New orders are marked `fragment_v1` and registered in the private dispatch tracker after their verified debit. Acceptance remains processing. The private maintenance worker confirms the pinned provider order through `GET /orders/{order_id}` and validates username, quantity/duration, wallet and amount, including the current `payload` response layout. Lost acceptance responses recover using the same stored request and UUID. A refusal to an uncertain retry does not prove that the original request failed.
+
+A fully confirmed failed-order return or a definitive initial creation refusal uses the shared wallet engine and canonical Telegram refund key. Refund credits, financial state and tracker state commit together. Old untracked/quarantined orders are excluded from automatic dispatch and settlement.
+
+`tallystore-fragment-orders` checks every minute. Its database helper invokes the worker only when a new order needs checking, so an idle queue makes no supplier call and no Edge Function invocation. Browser history refreshes every 30 seconds while orders are pending.
+
+The optional webhook URL is `https://ktmlojvchkmzcdbjdyjx.supabase.co/functions/v1/fragment-webhook`. Register `order.completed` and `order.failed` in the Fragment dashboard using the server-side `FRAGMENT_WEBHOOK_SECRET`. The endpoint verifies HMAC-SHA256 against the exact raw body, persists a deduplicated notification and wakes order polling. It never trusts a notification alone for delivery or money. The old Vercel `/api/webhook-istar` migration-capture route is separate and was not repurposed.
+
+The existing API key is in Supabase under its legacy name `ISTAR_API_KEY`; `FRAGMENTAPI_API_KEY` is also supported. The selected wallet is USDT. `TELEGRAM_ORDERS_ENABLED` controls purchase admission. Production verification used authenticated balance/recipient/order reads and synthetic checkout, delivery/refund and HMAC tests; it did not buy a gift. The older `wallet-istar-signed-event-test.mjs` fixture expects a function default export and does not support the pre-existing Vercel Fetch entry; the new Supabase webhook has separate raw-signature coverage.

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,12 +47,12 @@ type RecipientInfo = { recipient: string; name: string; photo?: string; myself: 
 async function invokeTg<T = any>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await supabase.functions.invoke('telegram-stars', { body: { action, ...body } })
   if (error) throw error
-  if (!data?.success) throw new Error(data?.error || 'Something went wrong')
+  if (!data?.success) throw Object.assign(new Error(data?.error || 'Something went wrong'),{code:data?.code})
   return data.data as T
 }
 
-function createTelegramIdempotencyKey(kind: 'stars' | 'premium') {
-  return `telegram-${kind}-${Date.now()}-${crypto.randomUUID()}`
+function createTelegramIdempotencyKey() {
+  return crypto.randomUUID()
 }
 
 function statusBadge(status: TelegramOrder['status']) {
@@ -94,6 +94,7 @@ function StarsTab({ pricing, onOrderCreated, isStaff }: { pricing: StarPricing |
   const [searching, setSearching] = useState(false)
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null)
   const [buying, setBuying] = useState(false)
+  const purchaseAttempt=useRef<{signature:string;key:string}|null>(null)
   const [customQuote, setCustomQuote] = useState<StarQuote | null>(null)
   const [quoteUnavailable, setQuoteUnavailable] = useState(false)
 
@@ -138,14 +139,17 @@ function StarsTab({ pricing, onOrderCreated, isStaff }: { pricing: StarPricing |
     if (isStaff) { toast({ title: 'Staff accounts cannot make purchases', variant: 'destructive' }); return }
     if (!recipient || !priceReady) return
     setBuying(true)
+    const signature=JSON.stringify([username.trim(),recipient.recipient,activeQty])
+    if(purchaseAttempt.current?.signature!==signature)purchaseAttempt.current={signature,key:createTelegramIdempotencyKey()}
     try {
       await invokeTg('create_stars_order', {
         username: username.replace(/^@/, ''),
         recipient_hash: recipient.recipient,
         recipient_name: recipient.name,
         quantity: activeQty,
-        idempotency_key: createTelegramIdempotencyKey('stars'),
+        idempotency_key: purchaseAttempt.current.key,
       })
+      purchaseAttempt.current=null
       toast({ title: '⭐ Order placed!', description: `${activeQty.toLocaleString()} stars on their way to @${username.replace(/^@/, '')}` })
       setUsername('')
       setRecipient(null)
@@ -153,7 +157,10 @@ function StarsTab({ pricing, onOrderCreated, isStaff }: { pricing: StarPricing |
       setCustomQty('')
       onOrderCreated()
     } catch (err: any) {
-      toast({ title: 'Order failed', description: err.message, variant: 'destructive' })
+      const confirming=['SUPPLIER_OUTCOME_UNKNOWN','ORDER_OUTCOME_UNRESOLVED'].includes(err.code)
+      if(confirming)onOrderCreated()
+      if(err.code==='TELEGRAM_PURCHASE_REFUNDED')purchaseAttempt.current=null
+      toast({ title: confirming?'Order is being confirmed':'Order could not be completed', description: confirming?'Check your orders for delivery updates.':err.message, variant: confirming?'default':'destructive' })
     } finally {
       setBuying(false)
     }
@@ -262,6 +269,7 @@ function PremiumTab({ products, onOrderCreated, isStaff }: { products: PremiumPr
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null)
   const [selectedProduct, setSelectedProduct] = useState<PremiumProduct | null>(null)
   const [buying, setBuying] = useState(false)
+  const purchaseAttempt=useRef<{signature:string;key:string}|null>(null)
 
   const searchRecipient = async () => {
     if (!username.trim() || !selectedProduct) return
@@ -284,21 +292,27 @@ function PremiumTab({ products, onOrderCreated, isStaff }: { products: PremiumPr
     if (isStaff) { toast({ title: 'Staff accounts cannot make purchases', variant: 'destructive' }); return }
     if (!recipient || !selectedProduct) return
     setBuying(true)
+    const signature=JSON.stringify([username.trim(),recipient.recipient,selectedProduct.id])
+    if(purchaseAttempt.current?.signature!==signature)purchaseAttempt.current={signature,key:createTelegramIdempotencyKey()}
     try {
       await invokeTg('create_premium_order', {
         username: username.replace(/^@/, ''),
         recipient_hash: recipient.recipient,
         recipient_name: recipient.name,
         product_id: selectedProduct.id,
-        idempotency_key: createTelegramIdempotencyKey('premium'),
+        idempotency_key: purchaseAttempt.current.key,
       })
-      toast({ title: '👑 Order placed!', description: `${selectedProduct.months}-month Telegram Premium gifted to @${username.replace(/^@/, '')}` })
+      purchaseAttempt.current=null
+      toast({ title: '👑 Order placed!', description: `${selectedProduct.months}-month Telegram Premium gift is processing for @${username.replace(/^@/, '')}` })
       setUsername('')
       setRecipient(null)
       setSelectedProduct(null)
       onOrderCreated()
     } catch (err: any) {
-      toast({ title: 'Order failed', description: err.message, variant: 'destructive' })
+      const confirming=['SUPPLIER_OUTCOME_UNKNOWN','ORDER_OUTCOME_UNRESOLVED'].includes(err.code)
+      if(confirming)onOrderCreated()
+      if(err.code==='TELEGRAM_PURCHASE_REFUNDED')purchaseAttempt.current=null
+      toast({ title: confirming?'Order is being confirmed':'Order could not be completed', description: confirming?'Check your orders for delivery updates.':err.message, variant: confirming?'default':'destructive' })
     } finally {
       setBuying(false)
     }
@@ -447,6 +461,13 @@ export default function TelegramStarsPage() {
   }, [])
 
   useEffect(() => { loadConfig() }, [loadConfig])
+
+  const hasPendingOrders=orders.some(order=>order.status==='pending'||order.status==='processing')
+  useEffect(()=>{
+    if(!hasPendingOrders)return
+    const timer=window.setInterval(()=>{if(document.visibilityState==='visible')void loadOrders()},30000)
+    return ()=>window.clearInterval(timer)
+  },[hasPendingOrders,loadOrders])
 
   const pollOrder = async (order: TelegramOrder) => {
     try {

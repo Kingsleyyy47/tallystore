@@ -1,4 +1,5 @@
-import { IStarProvider } from "../_shared/istar-provider.ts"
+import {verifyFragmentCheckout,applyFragmentRead,checkFragmentOrder,refundFragmentDecline} from '../_shared/fragment-delivery.ts'
+import { IStarProvider,FragmentDefinitiveDecline } from "../_shared/istar-provider.ts"
 import { providerRead } from "../_shared/provider-read-cache.ts"
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3'
@@ -366,30 +367,37 @@ async function handleGetPremiumProducts(admin: SupabaseAdmin) {
 }
 
 async function handleSearchRecipientStars(admin: SupabaseAdmin, userId: string, body: Record<string, unknown>) {
-  const username = String(body.username || '').replace(/^@/, '').trim()
+  const username = String(body.username || '').trim().replace(/^@/, '')
   const quantity = Number(body.quantity || 50)
   if (!username) throw new Error('username is required')
   if (!Number.isInteger(quantity) || quantity < 50) throw new Error('Minimum 50 stars')
   if (quantity > 1_000_000) throw new Error('Maximum 1,000,000 stars per order')
   const data = await istarGet(`/star/recipient/search?username=${encodeURIComponent(username)}&quantity=${quantity}`)
+  if(data?.success!==true||typeof data.recipient!=='string'||!data.recipient)throw new Error('Recipient could not be verified')
   return json({ success: true, data: publicTelegramRecipient(data) })
 }
 
 async function handleSearchRecipientPremium(admin: SupabaseAdmin, userId: string, body: Record<string, unknown>) {
-  const username = String(body.username || '').replace(/^@/, '').trim()
+  const username = String(body.username || '').trim().replace(/^@/, '')
   const months = Number(body.months || 3)
   if (!username) throw new Error('username is required')
   if (![3, 6, 12].includes(months)) throw new Error('months must be 3, 6, or 12')
   const data = await istarGet(`/premium/recipient/search?username=${encodeURIComponent(username)}&months=${months}`)
+  if(data?.success!==true||typeof data.recipient!=='string'||!data.recipient)throw new Error('Recipient could not be verified')
   return json({ success: true, data: publicTelegramRecipient(data) })
 }
 
+async function assertNoUnresolvedFragmentOrder(admin:SupabaseAdmin,userId:string,kind:string,username:string,units:number){
+  const result=await admin.from('telegram_orders').select('id').eq('user_id',userId).eq('order_type',kind).eq('username',username)
+    .eq(kind==='stars'?'quantity':'months',units).in('status',['pending','processing']).is('istar_order_id',null).is('refunded_at',null).limit(1)
+  if(result.error||result.data?.length)throw new Error('A previous purchase for this recipient is still being confirmed. Check your orders before purchasing again.')
+}
+
 async function handleCreateStarsOrder(admin: SupabaseAdmin, userId: string, body: Record<string, unknown>, req: Request) {
-  await assertPurchasingCustomer(admin, userId, req)
   const walletRequestForensics = await getWalletRequestForensics(req, 'telegram-stars:create-stars-order')
   const idempotencyKey = normalizeIdempotencyKey(body.idempotency_key)
 
-  const username = String(body.username || '').replace(/^@/, '').trim()
+  const username = String(body.username || '').trim().replace(/^@/, '')
   const recipientHash = String(body.recipient_hash || '')
   const recipientName = String(body.recipient_name || '')
   const quantity = Number(body.quantity || 0)
@@ -401,7 +409,6 @@ async function handleCreateStarsOrder(admin: SupabaseAdmin, userId: string, body
   const config = await getStarPricingConfig(admin)
   const priceNgn = calculateStarPriceNgn(quantity, config)
   if (priceNgn <= 0) throw new Error('Star pricing is not configured. Please contact support.')
-  await assertPurchasingCustomer(admin, userId, req, priceNgn)
 
   const { data: existingOrder } = await admin.from('telegram_orders')
     .select('*')
@@ -414,8 +421,7 @@ async function handleCreateStarsOrder(admin: SupabaseAdmin, userId: string, body
       String(existingOrder.order_type || '') === 'stars' &&
       String(existingOrder.username || '') === username &&
       String(existingOrder.recipient_hash || '') === recipientHash &&
-      Number(existingOrder.quantity || 0) === quantity &&
-      Number(existingOrder.price_ngn || 0) === priceNgn
+      Number(existingOrder.quantity || 0) === quantity
 
     if (!sameRequest) {
       return json({
@@ -456,11 +462,15 @@ async function handleCreateStarsOrder(admin: SupabaseAdmin, userId: string, body
     }, 409)
   }
 
+  await assertPurchasingCustomer(admin,userId,req,priceNgn)
+  await assertNoUnresolvedFragmentOrder(admin,userId,'stars',username,quantity)
+  await verifyFragmentCheckout(username,recipientHash,'stars',quantity,config.wallet_type,quantity*config.cost_per_star_usdt)
+
   const reference = `TG-STARS-${userId.slice(0, 8)}-${Date.now()}`
   const { data: order, error: orderErr } = await admin.from('telegram_orders').insert({
     user_id: userId, reference, order_type: 'stars',
     username, recipient_hash: recipientHash, recipient_name: recipientName,
-    quantity, price_ngn: priceNgn, wallet_type: config.wallet_type, status: 'pending',
+    quantity, price_ngn: priceNgn, wallet_type: config.wallet_type, status: 'pending',fragment_v1:true,
     idempotency_key: idempotencyKey,
   }).select().single()
   if (orderErr || !order) {
@@ -486,27 +496,33 @@ async function handleCreateStarsOrder(admin: SupabaseAdmin, userId: string, body
   }
 
   try {
+    const dispatch=await admin.rpc('begin_fragment_dispatch',{p_order_id:order.id})
+    if(dispatch.error||dispatch.data?.success!==true)throw new Error('Fragment dispatch could not be authorized')
     const istarOrder = await istarPost('/orders/star', {
       username, recipient_hash: recipientHash, quantity, wallet_type: config.wallet_type,
-    }, reference)
-    if (!istarOrder?.order_id) throw new Error('Supplier order confirmation missing')
-    const { data: trackedOrder, error: orderTrackingError } = await admin.from('telegram_orders').update({
-      istar_order_id: istarOrder.order_id, istar_amount: istarOrder.amount,
-      status: 'processing', updated_at: new Date().toISOString(),
-    }).eq('id', order.id).eq('status', 'pending').is('refunded_at', null)
-      .select('id').maybeSingle()
-    if (orderTrackingError || !trackedOrder) throw new Error('Supplier order tracking unavailable')
+    }, order.id)
+    await applyFragmentRead(admin,order,istarOrder,'create')
 
+    // Optional pricing updates must not turn a tracked order into an unknown result.
+    try {
     // Auto-learn: update cost_per_star_usdt from this real order
-    if (istarOrder.amount && quantity > 0) {
+    if (config.wallet_type==='USDT' && istarOrder.amount && quantity > 0) {
       const learnedCost = Number((istarOrder.amount / quantity).toFixed(6))
       await admin.from('app_settings').upsert({
         key: 'telegram_star_cost_usdt', value: String(learnedCost), updated_at: new Date().toISOString(),
       }, { onConflict: 'key' })
     }
 
+    }catch{/* A price-cache failure does not change the recorded supplier outcome. */}
     return json({ success: true, data: publicTelegramOrder({ ...order, status: 'processing' }) })
   } catch (_err) {
+    if(_err instanceof FragmentDefinitiveDecline){
+      try{
+        await refundFragmentDecline(admin,order.id,_err.code)
+        const {data:refunded}=await admin.from('telegram_orders').select('*').eq('id',order.id).eq('user_id',userId).single()
+        return json({success:false,code:'TELEGRAM_PURCHASE_REFUNDED',error:'The purchase could not be completed. Your wallet was refunded.',data:publicTelegramOrder(refunded)})
+      }catch{/* Saved definitive refusals resume through the scheduled refund path. */}
+    }
     await admin.from('telegram_orders').update({
       status: 'processing',
       error_message: 'Supplier outcome unknown; manual review required',
@@ -522,11 +538,10 @@ async function handleCreateStarsOrder(admin: SupabaseAdmin, userId: string, body
 }
 
 async function handleCreatePremiumOrder(admin: SupabaseAdmin, userId: string, body: Record<string, unknown>, req: Request) {
-  await assertPurchasingCustomer(admin, userId, req)
   const walletRequestForensics = await getWalletRequestForensics(req, 'telegram-stars:create-premium-order')
   const idempotencyKey = normalizeIdempotencyKey(body.idempotency_key)
 
-  const username = String(body.username || '').replace(/^@/, '').trim()
+  const username = String(body.username || '').trim().replace(/^@/, '')
   const recipientHash = String(body.recipient_hash || '')
   const recipientName = String(body.recipient_name || '')
   const productId = String(body.product_id || '')
@@ -542,7 +557,6 @@ async function handleCreatePremiumOrder(admin: SupabaseAdmin, userId: string, bo
   const livePrice = calcPremiumPriceNgn(product.months, premCfg)
   const chargeNgn = livePrice || product.price_ngn
   if (!chargeNgn || chargeNgn <= 0) throw new Error('This product has no price set. Contact support.')
-  await assertPurchasingCustomer(admin, userId, req, Number(chargeNgn))
   const walletType = String(walletSetting.data?.value || 'USDT').toUpperCase()
 
   const { data: existingOrder } = await admin.from('telegram_orders')
@@ -556,8 +570,7 @@ async function handleCreatePremiumOrder(admin: SupabaseAdmin, userId: string, bo
       String(existingOrder.order_type || '') === 'premium' &&
       String(existingOrder.username || '') === username &&
       String(existingOrder.recipient_hash || '') === recipientHash &&
-      Number(existingOrder.months || 0) === Number(product.months || 0) &&
-      Number(existingOrder.price_ngn || 0) === Number(chargeNgn || 0)
+      Number(existingOrder.months || 0) === Number(product.months || 0)
 
     if (!sameRequest) {
       return json({
@@ -598,11 +611,15 @@ async function handleCreatePremiumOrder(admin: SupabaseAdmin, userId: string, bo
     }, 409)
   }
 
+  await assertPurchasingCustomer(admin,userId,req,chargeNgn)
+  await assertNoUnresolvedFragmentOrder(admin,userId,'premium',username,product.months)
+  await verifyFragmentCheckout(username,recipientHash,'premium',product.months,walletType,premCfg.costs[String(product.months)])
+
   const reference = `TG-PREMIUM-${userId.slice(0, 8)}-${Date.now()}`
   const { data: order, error: orderErr } = await admin.from('telegram_orders').insert({
     user_id: userId, reference, order_type: 'premium',
     username, recipient_hash: recipientHash, recipient_name: recipientName,
-    months: product.months, price_ngn: chargeNgn, wallet_type: walletType, status: 'pending',
+    months: product.months, price_ngn: chargeNgn, wallet_type: walletType, status: 'pending',fragment_v1:true,
     idempotency_key: idempotencyKey,
   }).select().single()
   if (orderErr || !order) {
@@ -629,20 +646,17 @@ async function handleCreatePremiumOrder(admin: SupabaseAdmin, userId: string, bo
   }
 
   try {
+    const dispatch=await admin.rpc('begin_fragment_dispatch',{p_order_id:order.id})
+    if(dispatch.error||dispatch.data?.success!==true)throw new Error('Fragment dispatch could not be authorized')
     const istarOrder = await istarPost('/orders/premium', {
       username, recipient_hash: recipientHash, months: product.months, wallet_type: walletType,
-    }, reference)
-    if (!istarOrder?.order_id) throw new Error('Supplier order confirmation missing')
-    const { data: trackedOrder, error: orderTrackingError } = await admin.from('telegram_orders').update({
-      istar_order_id: istarOrder.order_id, istar_amount: istarOrder.amount,
-      status: 'processing', updated_at: new Date().toISOString(),
-    }).eq('id', order.id).eq('status', 'pending').is('refunded_at', null)
-      .select('id').maybeSingle()
-    if (orderTrackingError || !trackedOrder) throw new Error('Supplier order tracking unavailable')
+    }, order.id)
+    await applyFragmentRead(admin,order,istarOrder,'create')
 
+    try {
     // Auto-learn: save the TOTAL iStar USDT charge for this tier (not per-month)
     // Next customer's price = this_usdt_cost × live_ngn_rate + markup
-    if (istarOrder.amount && product.months > 0) {
+    if (walletType==='USDT' && istarOrder.amount && product.months > 0) {
       const settingKey = `telegram_premium_cost_usdt_${product.months}m`
       const newNgnPrice = Math.ceil((istarOrder.amount * premCfg.usdt_to_ngn + (premCfg.markups[String(product.months)] || 0)) / 10) * 10
       await Promise.all([
@@ -652,8 +666,16 @@ async function handleCreatePremiumOrder(admin: SupabaseAdmin, userId: string, bo
       ])
     }
 
+    }catch{/* A price-cache failure does not change the recorded supplier outcome. */}
     return json({ success: true, data: publicTelegramOrder({ ...order, status: 'processing' }) })
   } catch (_err) {
+    if(_err instanceof FragmentDefinitiveDecline){
+      try{
+        await refundFragmentDecline(admin,order.id,_err.code)
+        const {data:refunded}=await admin.from('telegram_orders').select('*').eq('id',order.id).eq('user_id',userId).single()
+        return json({success:false,code:'TELEGRAM_PURCHASE_REFUNDED',error:'The purchase could not be completed. Your wallet was refunded.',data:publicTelegramOrder(refunded)})
+      }catch{/* Saved definitive refusals resume through the scheduled refund path. */}
+    }
     await admin.from('telegram_orders').update({
       status: 'processing',
       error_message: 'Supplier outcome unknown; manual review required',
@@ -681,25 +703,8 @@ async function handlePollOrder(admin: SupabaseAdmin, userId: string, body: Recor
   const { data: order, error } = await admin.from('telegram_orders')
     .select('*').eq('id', orderId).eq('user_id', userId).single()
   if (error || !order) throw new Error('Order not found')
-  if (order.status === 'processing' && order.istar_order_id) {
-    try {
-      const istarOrder = await istarGet(`/orders/${order.istar_order_id}`)
-      if (istarOrder.status === 'completed' && order.status !== 'completed') {
-        const { data: updated, error: updateError } = await admin.from('telegram_orders')
-          .update({ status: 'completed', completed_at: istarOrder.updated_at || new Date().toISOString(), updated_at: new Date().toISOString() })
-          .eq('id', order.id).eq('status', 'processing').is('refunded_at', null)
-          .select('id').maybeSingle()
-        if (updateError) throw updateError
-        if (updated) return json({ success: true, data: publicTelegramOrder({ ...order, status: 'completed' }) })
-      }
-      if (istarOrder.status === 'failed' && order.status !== 'failed') {
-        return json({
-          success: false,
-          code: 'SUPPLIER_OUTCOME_REVIEW_REQUIRED',
-          error: 'The supplier reported failure. A refund requires outcome review.',
-        }, 202)
-      }
-    } catch { /* return current status */ }
+  if(order.status==='processing'&&order.istar_order_id){
+    try{await checkFragmentOrder(admin,order)}catch{/* Preserve unresolved or protected orders for review. */}
   }
   const { data: fresh } = await admin.from('telegram_orders').select('*').eq('id', orderId).single()
   return json({ success: true, data: publicTelegramOrder(fresh) })

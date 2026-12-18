@@ -17,6 +17,7 @@ import { getNgnUsdRate } from "../_shared/exchange-rate.ts";
 import { liveSmmCatalogue, refreshSmmService, publicSmmService } from '../_shared/smm-live-catalog.ts';
 import { smmProviderCatalogue } from '../_shared/smm-provider-router.ts';
 import { isVisibleProvider, SMSBUS_DISPLAY_NAME } from '../_shared/provider-display.ts';
+import {IStarProvider} from '../_shared/istar-provider.ts';
 const serve = Deno.serve;
 const headers = {
   "Access-Control-Allow-Origin": "*",
@@ -54,6 +55,30 @@ serve(async (req) => {
       await probe.body?.cancel()
     }
     if(internal&&body.action==='smoke_readonly'){
+      if(body.fragment_audit===true){
+        const base=Deno.env.get('FRAGMENTAPI_BASE_URL')||Deno.env.get('ISTAR_BASE_URL')||'https://v1.fragmentapi.app/api/v1/partner';
+        const provider=new IStarProvider({apiKey:Deno.env.get('FRAGMENTAPI_API_KEY')||Deno.env.get('ISTAR_API_KEY')||'',baseURL:base});
+        const reads=[];
+        for(const path of ['/wallet/balance?wallet_type=USDT','/wallet/balance?wallet_type=TON','/premium/packages']){
+          try{const data:any=await provider.get(path);reads.push({path,ok:true,fields:Object.keys(data),...(path.includes('balance')?{balance:data.balance,currency:data.currency}:{package_count:Array.isArray(data)?data.length:null})})}
+          catch{reads.push({path,ok:false})}
+        }
+        const saved=await admin.from('telegram_orders').select('username,istar_order_id,status,quantity,months,order_type,wallet_type,istar_amount').eq('status','completed').order('created_at',{ascending:false}).limit(5);
+        let recipient=null,receipt=null;
+        try{const data:any=await provider.get('/star/recipient/search?username='+encodeURIComponent(String(body.fragment_username||'alexdev').trim().replace(/^@/,''))+'&quantity=50');recipient={ok:data.success===true,fields:Object.keys(data),hash_type:typeof data.recipient,hash_length:typeof data.recipient==='string'?data.recipient.length:null,lookup_error:typeof data.error==='string'?data.error.replaceAll(Deno.env.get('FRAGMENTAPI_API_KEY')||Deno.env.get('ISTAR_API_KEY')||'__missing__','[redacted]').slice(0,200):null}}catch{recipient={ok:false}}
+        if(saved.data?.[0]){
+          const order=saved.data[0];
+
+          if(order.istar_order_id)try{const data:any=await provider.get(`/orders/${order.istar_order_id}`);receipt={ok:true,fields:Object.keys(data),payload_fields:Object.keys(data.payload||{}),status:data.status,identity_matches:(data.username??data.payload?.username)===order.username,id_matches:String(data.order_id||data.id)===String(order.istar_order_id)}}catch{receipt={ok:false}}
+        }
+        const recipientChecks=[];
+        for(const candidate of body.fragment_check_history===true?(saved.data||[]):[]){
+          const username=String(candidate.username||'').replace(/^@/,'');
+          if(!/^[A-Za-z0-9_]{1,32}$/.test(username))continue;
+          try{const data:any=await provider.get('/star/recipient/search?username='+encodeURIComponent(username)+'&quantity=50');recipientChecks.push({ok:data.success===true,hash_length:typeof data.recipient==='string'?data.recipient.length:null});if(data.success===true){recipient={ok:true,fields:Object.keys(data),hash_type:typeof data.recipient,hash_length:data.recipient.length};break}}catch{recipientChecks.push({ok:false})}
+        }
+        return json({success:true,base,orders_enabled:Deno.env.get('TELEGRAM_ORDERS_ENABLED')==='true',webhook_configured:!!(Deno.env.get('FRAGMENT_WEBHOOK_SECRET')||Deno.env.get('ISTAR_WEBHOOK_SECRET')),reads,recipient,recipient_checks:recipientChecks,receipt,paid_calls:0,database_writes:0});
+      }
       if(Array.isArray(body.sms_review_references)){
         const refs=[...new Set(body.sms_review_references)];
         if(!refs.length||refs.length>25||refs.some(ref=>typeof ref!=='string'||!/^SMS-[A-Z0-9-]{1,100}$/.test(ref)))return json({success:false,error:'Invalid review references'},400);

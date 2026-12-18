@@ -1,8 +1,13 @@
 import { providerFetch } from './provider-budget-fetch.ts'
-const BASES = new Set(['https://v1.fragmentapi.app/api/v1/partner', 'https://sandbox.fragmentapi.app/api/v1/partner', 'https://v1.fragmentapi.com/api/v1/partner', 'https://sandbox.fragmentapi.com/api/v1/partner'])
+const BASES = new Set(['https://v1.fragmentapi.app/api/v1/partner', 'https://sandbox.fragmentapi.app/api/v1/partner'])
 const LIMIT = 512_000
-const USERNAME = /^[A-Za-z0-9_]{5,32}$/
+const USERNAME = /^[A-Za-z0-9_]{1,32}$/
 const PROVIDER_ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/
+export class FragmentDefinitiveDecline extends Error {
+  constructor(readonly code:'NO_BALANCE'|'BAD_API_KEY'|'INVALID_REQUEST'){
+    super('Supplier request unavailable')
+  }
+}
 
 function validGet(path: string): boolean {
   if (path === '/premium/packages') return true
@@ -25,7 +30,7 @@ function validPost(path: string, body: unknown): boolean {
   const key = path === '/orders/star' ? 'quantity' : 'months'
   return Object.keys(row).length === 4 && Object.keys(row).every(field => ['username','recipient_hash','wallet_type',key].includes(field))
     && typeof row.username === 'string' && USERNAME.test(row.username)
-    && typeof row.recipient_hash === 'string' && /^[A-Za-z0-9_-]{6,500}$/.test(row.recipient_hash)
+    && typeof row.recipient_hash === 'string' && row.recipient_hash.length > 0 && row.recipient_hash.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(row.recipient_hash)
     && (row.wallet_type === 'USDT' || row.wallet_type === 'TON') && Number.isSafeInteger(row[key])
     && (key === 'quantity' ? Number(row[key]) >= 50 && Number(row[key]) <= 1_000_000 : [3,6,12].includes(Number(row[key])))
 }
@@ -69,7 +74,7 @@ export class IStarProvider {
         throw new Error('Supplier request unavailable')
       }
       if (responseBody === null) throw new Error('Supplier request unavailable')
-      if (controller.signal.aborted || !response.ok || response.redirected) rejectResponse()
+      if (controller.signal.aborted || response.redirected) rejectResponse()
       const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
       if (type !== 'application/json' && !type?.endsWith('+json')) rejectResponse()
       const declared = response.headers.get('Content-Length')
@@ -86,10 +91,20 @@ export class IStarProvider {
         raw += decoder.decode(chunk.value, { stream: true })
       }
       raw += decoder.decode()
-      return JSON.parse(raw)
+      const data=JSON.parse(raw)
+      if(!response.ok){
+        const refusal=data&&typeof data==='object'&&!Array.isArray(data)&&typeof data.error==='string'&&Object.keys(data).every(key=>key==='error')
+        if(method==='POST'&&refusal){
+          if(response.status===401)throw new FragmentDefinitiveDecline('BAD_API_KEY')
+          if([400,402].includes(response.status)&&/^Insufficient (?:wallet )?balance\b|^No active wallet\b/i.test(data.error))throw new FragmentDefinitiveDecline('NO_BALANCE')
+          if(response.status===400&&/^Invalid (?:username|recipient|quantity|months|wallet)/i.test(data.error))throw new FragmentDefinitiveDecline('INVALID_REQUEST')
+        }
+        throw new Error('Supplier request unavailable')
+      }
+      return data
     }
     try { return await Promise.race([run(), deadline]) }
-    catch { throw new Error('Supplier request unavailable') }
+    catch(error) {if(error instanceof FragmentDefinitiveDecline)throw error;throw new Error('Supplier request unavailable')}
     finally {
       clearTimeout(timer)
       controller.abort()

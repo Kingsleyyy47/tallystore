@@ -1,5 +1,10 @@
 import {spawnSync} from 'node:child_process';
 const checks=[
+ ['Fragment V1 background worker','node',['scripts/fragment-worker-test.mjs']],
+ ['Fragment V1 delivery SQL','node',['scripts/fragment-delivery-pglite-test.mjs']],
+ ['Fragment V1 checkout','node',['scripts/fragment-checkout-handler-test.mjs']],
+ ['Fragment V1 signed webhook','node',['scripts/fragment-webhook-signature-test.mjs']],
+ ['Fragment V1 response and preflight','npx',['-y','deno','test','--allow-env','--node-modules-dir=none','scripts/fragment-delivery-test.ts']],
  ['Canonical refund handler wiring','npx',['-y','deno','test','--allow-env','--node-modules-dir=none','scripts/verified-auto-refunds-handlers-test.ts']],
  ['Verified automatic refunds SQL','node',['scripts/verified-auto-refunds-pglite-test.mjs']],
  ['Boost delivery observations SQL','node',['scripts/smm-status-maintenance-pglite-test.mjs']],

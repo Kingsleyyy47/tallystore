@@ -271,8 +271,8 @@ export async function preparePartnerTelegramPlan(admin: Admin, partner: Partner,
   const subtype = String(body.telegram_type || body.subtype || itemIdInput?.split(':')[0] || '').toLowerCase()
   if (subtype !== 'stars' && subtype !== 'premium') fail('INVALID_ITEM')
   const username = text(body.username, 33)?.replace(/^@/, '')
-  const recipientHash = text(body.recipient_hash, 500)
-  if (!username || !/^[A-Za-z0-9_]{5,32}$/.test(username) || !recipientHash || !/^[A-Za-z0-9_-]{6,500}$/.test(recipientHash)) fail('INVALID_RECIPIENT')
+  const recipientHash = text(body.recipient_hash, 2048)
+  if (!username || !/^[A-Za-z0-9_]{1,32}$/.test(username) || !recipientHash || /[\u0000-\u001f\u007f]/.test(recipientHash)) fail('INVALID_RECIPIENT')
   let itemId: string
   let itemName: string
   let quantity: number
@@ -324,7 +324,7 @@ export async function preparePartnerTelegramPlan(admin: Admin, partner: Partner,
   return {
     section: 'telegram_stars', itemId, itemName, quantity, amountNgn: amount, requestPayload,
     dispatch: oneDispatch(async (orderId) => {
-      const result = await onceWithDeadline(() => deps.istarPost(path, providerBody, orderReference(orderId, 'PARTNER-TG-')))
+      const result = await onceWithDeadline(() => deps.istarPost(path, providerBody, orderReference(orderId, '')))
       const actualId = providerId(result?.order_id)
       if (!actualId || !['pending', 'processing', 'completed'].includes(String(result?.status || '').toLowerCase())) return { kind: 'unknown' }
       return { kind: 'accepted', source: 'istar', id: actualId, status: 'processing', payload: { provider_order_id: actualId, provider_status: String(result.status).toLowerCase(), telegram_type: subtype } }
