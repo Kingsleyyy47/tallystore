@@ -45,8 +45,18 @@ serve(async (req) => {
     if (action !== 'refresh' && action !== 'reset_fallback') return json({ success: false, code: 'INVALID_ACTION' }, 400)
     const counts = { processed: 0, ready: 0, paused: 0, updated: 0, failed: 0 }
     const liveEnabled = Deno.env.get('LIVE_ACCOUNT_FULFILLMENT_ENABLED') === 'true'
+    const workspace=await admin.rpc('get_supplier_workspace_inventory_state')
+    if(workspace.error||!Array.isArray(workspace.data))return json({success:false,code:'CATALOG_REFRESH_UNAVAILABLE'},503)
+    const workspaceById=new Map<string,any>(workspace.data.map((row:any)=>[String(row.product_group_id),row]))
+    function fallbackEnabled(product:any){
+      const suppliers=configuredSuppliers(product,(key:string)=>Deno.env.get(key))
+      const linked=workspaceById.get(product.id)
+      // Other explicitly configured fallback routes remain eligible. Only a sole
+      // automatically managed supplier is gated by its current catalogue stock.
+      return liveEnabled&&suppliers.length>0&&(!linked||suppliers.length>1||linked.ready===true)
+    }
     async function refresh(product: { id: string; auto_fulfill_enabled: boolean }) {
-      const enabled = liveEnabled && configuredSuppliers(product, (key: string) => Deno.env.get(key)).length > 0
+      const enabled = fallbackEnabled(product)
       const { data, error } = await admin.rpc('refresh_supplier_product_availability', { p_product_group_id: product.id, p_fallback_enabled: enabled })
       counts.processed++
       if (error || data?.success !== true) { counts.failed++; return }
@@ -78,7 +88,9 @@ serve(async (req) => {
       if (lastId) query = query.gt('id', lastId)
       const { data: products, error } = await query
       if (error || !Array.isArray(products)) return json({ success: false, code: 'CATALOG_REFRESH_UNAVAILABLE', ...counts }, 503)
-      for (const product of products) await refresh(product)
+      const batch=await admin.rpc('refresh_supplier_workspace_availability_batch',{p_rows:products.map(product=>({id:product.id,enabled:fallbackEnabled(product)}))})
+      if(batch.error||!batch.data)return json({success:false,code:'CATALOG_REFRESH_UNAVAILABLE',...counts},503)
+      for(const key of ['processed','ready','paused','updated','failed'] as const)counts[key]+=Number(batch.data[key]||0)
       if (products.length < 250) break
       lastId = products[products.length - 1].id
     }

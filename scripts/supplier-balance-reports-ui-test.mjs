@@ -28,5 +28,7 @@ const app=readFileSync('src/App.tsx','utf8');
 assert.doesNotMatch(app,/SupplierWarningDialog|SupplierBalanceReports/);
 const panel=readFileSync('src/components/ProviderAccounts.tsx','utf8');
 assert.match(panel,/<SupplierBalanceReports reports=\{data.supplier_balance_reports\}/);
-for(const page of ['AdminPage','StaffAdminPage'])assert.match(readFileSync(`src/pages/${page}.tsx`,'utf8'),/<ProviderAccounts\s*\/>/);
+assert.match(readFileSync('src/pages/StaffAdminPage.tsx','utf8'),/<ProviderAccounts\s*\/>/);
+assert.match(readFileSync('src/pages/AdminPage.tsx','utf8'),/<SupplierWorkspace/);
+assert.match(readFileSync('src/components/admin/SupplierWorkspace.tsx','utf8'),/<ProviderAccounts\s*\/>/);
 console.log('Supplier report UI: old, future and invalid incidents hidden; recent reports dated without live balance claims; failed checks not reported as low funds; no global popup or polling; admin/staff panel mounted.');

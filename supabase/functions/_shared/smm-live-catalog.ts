@@ -1,4 +1,5 @@
 import { getNgnUsdRate } from "./exchange-rate.ts";
+import {ceilRetailCost} from './supplier-workspace-model.mjs';
 import { providerRead } from "./provider-read-cache.ts";
 import { normalizePlatform, type SmmService } from "./smm-panel-client.ts";
 import { getSmmOrderContract, SMM_UNAVAILABLE } from "./smm-order-contract.ts";
@@ -19,7 +20,7 @@ type Options = {
     fresh: boolean,
   ) => Promise<SmmService[]>;
 };
-const retailPrice = (rate: number, fx: number) => Math.ceil(rate * fx * 2);
+const retailPrice = (rate: number, fx: number, markup=100) => ceilRetailCost(rate,fx,markup);
 function anchor(service: any, routes: SmmRoute[]): SmmRoute | undefined {
   const external = Number(service.external_id),
     provider: SmmProvider = external >= SMM_BULK_OFFSET
@@ -101,7 +102,9 @@ export async function refreshSmmService(
   if (!Number.isFinite(fx) || fx <= 0) {
     throw new Error("SMM_CATALOG_UNAVAILABLE");
   }
-  const price = retailPrice(Number(current.rate), fx);
+  const markup=stored.store_markup_percent==null?100:Number(stored.store_markup_percent);
+  if(!Number.isFinite(markup)||markup<0||markup>1000)throw new Error(SMM_UNAVAILABLE);
+  const price = retailPrice(Number(current.rate), fx,markup);
   if (!Number.isSafeInteger(price) || price <= 0) {
     throw new Error(SMM_UNAVAILABLE);
   }
@@ -121,8 +124,10 @@ export async function refreshSmmService(
   });
   return {
     ...stored,
-    name: current.name,
-    category: current.category,
+    name: stored.store_name||current.name,
+    description: stored.store_description||null,
+    image_url: stored.store_image_url||null,
+    category: stored.store_category||current.category,
     platform: normalizePlatform(current.category),
     service_type: current.type,
     rate_usd: Number(current.rate),
@@ -140,6 +145,8 @@ export function publicSmmService(service: any) {
   return {
     id: service.id,
     name: service.name,
+    description: service.description||null,
+    image_url: service.image_url||null,
     category: service.category,
     platform: service.platform,
     service_type: service.service_type,

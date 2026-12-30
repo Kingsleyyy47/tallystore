@@ -22,6 +22,12 @@ async function request(options = {}) {
   const admin = {
     rpc: async (name, args) => {
       calls.push({ name, args })
+      if(name==='get_supplier_workspace_inventory_state')return {data:options.workspace??[],error:null}
+      if(name==='refresh_supplier_workspace_availability_batch'){
+        const stats={processed:args.p_rows.length,ready:0,paused:0,updated:0,failed:0}
+        for(const row of args.p_rows){const product=products.find(item=>item.id===row.id);if(options.refreshError)stats.failed++;else{if(row.enabled&&!product?.paused&&!product?.blocked)stats.ready++;if(product?.paused)stats.paused++;if(product?.changed)stats.updated++}}
+        return {data:stats,error:null}
+      }
       if (name === 'reset_supplier_product_fallback') return { data: options.reset ?? { success: true }, error: options.resetError ?? null }
       assert.equal(name, 'refresh_supplier_product_availability')
       const product = products.find(item => item.id === args.p_product_group_id)
@@ -80,27 +86,30 @@ for (const headers of [cron, owner]) {
   const result = await request({ headers, products: [mapped, { ...mapped, id: '20000000-0000-4000-8000-000000000002', muabanvia_product_id: null }, { ...mapped, id: '20000000-0000-4000-8000-000000000003', paused: true }, { ...mapped, id: '20000000-0000-4000-8000-000000000004', blocked: true }, { ...mapped, id: '20000000-0000-4000-8000-000000000005', is_active: false }] })
   assert.equal(result.status, 200)
   assert.deepEqual(result.result, { success: true, processed: 4, ready: 1, paused: 1, updated: 0, failed: 0 })
-  assert.deepEqual(result.calls.map(item => item.args.p_fallback_enabled), [true, false, true, true])
+  assert.deepEqual(JSON.parse(JSON.stringify(result.calls.find(c=>c.name==='refresh_supplier_workspace_availability_batch').args.p_rows.map(row=>row.enabled))), [true, false, true, true])
 }
 for (const env of [{ LIVE_ACCOUNT_FULFILLMENT_ENABLED: 'false' }, { MUABANVIA_API_KEY: '' }, { MUABANVIA_BASE_URL: 'http://muabanvia.org/api/buy_product' }, { MUABANVIA_BASE_URL: 'https://attacker.invalid/api/buy_product' }, { MUABANVIA_BASE_URL: 'https://muabanvia.org/?api_key=private-provider-key' }]) {
   const result = await request({ headers: cron, env })
-  assert.equal(result.status, 200); assert.equal(result.calls[0].args.p_fallback_enabled, false)
+  assert.equal(result.status, 200); assert.equal(result.calls.find(c=>c.name==='refresh_supplier_workspace_availability_batch').args.p_rows[0].enabled, false)
 }
 const paged = await request({ headers: cron, products: Array.from({ length: 251 }, (_, index) => ({ ...mapped, id: `20000000-0000-4000-8000-${String(index).padStart(12,'0')}` })) })
 assert.equal(paged.result.processed, 251); assert.equal(paged.queries.length, 2)
-assert.equal(new Set(paged.calls.map(call => call.args.p_product_group_id)).size, 251)
+assert.equal(paged.calls.filter(call=>call.name==='refresh_supplier_workspace_availability_batch').length,2)
+assert.equal(new Set(paged.calls.flatMap(call=>call.args?.p_rows?.map(row=>row.id)||[])).size,251)
 const resetBody = { action: 'reset_fallback', product_group_id: productId }
 const deniedReset = await request({ headers: cron, body: resetBody })
-assert.equal(deniedReset.status, 403); assert.equal(deniedReset.calls.length, 0)
+assert.equal(deniedReset.status, 403); assert.equal(deniedReset.calls.filter(c=>c.name!=='get_supplier_workspace_inventory_state').length, 0)
 for (const [reset, status] of [[{ success: false, code: 'PRODUCT_NOT_FOUND' },404], [{ success: false, code: 'SUPPLIER_RECONCILIATION_PENDING' },409]]) {
   const result = await request({ headers: owner, body: resetBody, reset })
-  assert.equal(result.status, status); assert.equal(result.calls.length, 1)
+  assert.equal(result.status, status); assert.equal(result.calls.filter(c=>c.name!=='get_supplier_workspace_inventory_state').length, 1)
 }
 const reset = await request({ headers: owner, body: resetBody })
-assert.equal(reset.status, 200); assert.deepEqual(reset.calls.map(call => call.name), ['reset_supplier_product_fallback','refresh_supplier_product_availability'])
+assert.equal(reset.status, 200); assert.deepEqual(reset.calls.map(call => call.name), ['get_supplier_workspace_inventory_state','reset_supplier_product_fallback','refresh_supplier_product_availability'])
 assert.deepEqual(reset.result, { success: true, reset: 1, processed: 1, ready: 1, paused: 0, updated: 0, failed: 0 })
 assert.equal((await request({ headers: cron, products: [{ ...mapped, changed: true }] })).result.updated, 1)
 for (const [options, status] of [[{ rawBody: '{' },400], [{ rawBody: '[]' },400], [{ rawBody: 'x'.repeat(8193) },413], [{ body: { action: 'buy' } },400], [{ body: { action: 'reset_fallback', product_group_id: 'bad' }, headers: owner },400], [{ method: 'GET' },405], [{ refreshError: { message: 'private-provider-key' } },503], [{ queryError: { message: 'private-provider-product' } },503]]) {
   assert.equal((await request({ headers: cron, ...options })).status, status)
 }
 console.log('Supplier catalog maintenance: verified owner/cron auth, reset restriction, live/config gates, full active paging, safe counts and no supplier requests passed.')
+const unavailable=await request({headers:cron,workspace:[{product_group_id:productId,provider:'muabanvia',ready:false}]})
+assert.equal(unavailable.result.ready,0)

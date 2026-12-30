@@ -1,6 +1,6 @@
 import SmsRoutingSummary,{type SmsAdminRoute} from '@/components/sms/SmsRoutingSummary'
-import ProviderAccounts from '@/components/ProviderAccounts'
-import ProviderIntegrations from '@/components/ProviderIntegrations'
+import SupplierWorkspace from '@/components/admin/SupplierWorkspace'
+import CatalogueDisplayOrder from '@/components/admin/CatalogueDisplayOrder'
 import { useState, useEffect, useCallback, useRef, useMemo, type ReactNode } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -157,6 +157,8 @@ import {
 } from '@/lib/revenue-os'
 
 const ADMIN_TABS = [
+  { value: 'suppliers', label: 'Supplier' },
+  { value: 'display-order', label: 'Display order' },
   { value: 'templates', label: 'Templates' },
   { value: 'sms-products', label: 'SMS Products' },
   { value: 'international-airtime', label: 'International Airtime' },
@@ -979,7 +981,7 @@ export default function AdminPage() {
   const [bitrefillCurationSearching, setBitrefillCurationSearching] = useState(false)
 
   // UI state
-  const [adminTab, setAdminTab] = useState<AdminTabValue>('templates')
+  const [adminTab, setAdminTab] = useState<AdminTabValue>('suppliers')
   const [csvFile, setCsvFile] = useState<File | null>(null)
   const [csvFormat, setCsvFormat] = useState<string>('auto')
   const [csvSkipHeader, setCsvSkipHeader] = useState(false)
@@ -6015,10 +6017,11 @@ export default function AdminPage() {
             <div className="mb-6 sm:mb-8">
               <h1 className="text-2xl sm:text-3xl font-bold mb-2">Admin Workspace</h1>
               <p className="text-sm sm:text-base text-muted-foreground">
-                Manage products, categories, and view analytics
+                Manage suppliers, curate your catalogue, and track your store
               </p>
             </div>
 
+            <div className="mb-6 grid gap-3 sm:grid-cols-2">{[{value:'suppliers',title:'Supplier',detail:'Connections, imports, pricing and supplier orders'},{value:'display-order',title:'Display order',detail:'Arrange categories and products in your store'}].map(item=><button type="button" key={item.value} onClick={()=>{setAdminTab(item.value as AdminTabValue);requestAnimationFrame(()=>document.getElementById('admin-sections')?.scrollIntoView({behavior:'smooth',block:'start'}))}} className="rounded-2xl border border-primary/20 bg-primary/5 p-5 text-left transition hover:bg-primary/10"><span className="block text-lg font-bold">{item.title}</span><span className="mt-1 block text-sm text-muted-foreground">{item.detail}</span></button>)}</div>
             <section className="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {/* Support Links Settings */}
               <AdminControlSection
@@ -6111,7 +6114,6 @@ export default function AdminPage() {
                 </p>
               </AdminControlSection>
 
-              <AdminControlSection title="Provider Integrations"><ProviderIntegrations /></AdminControlSection>
 
             {/* Ercas Pay Gateway Toggle */}
               <AdminControlSection title="Payment Gateways">
@@ -7468,7 +7470,6 @@ export default function AdminPage() {
             </DialogContent>
           </Dialog>
 
-          <ProviderAccounts />
           {/* Stats Overview */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
             <Card>
@@ -7526,7 +7527,7 @@ export default function AdminPage() {
           </div>
 
           {/* Main Content */}
-          <Tabs value={adminTab} onValueChange={(value) => { setAdminTab(value as AdminTabValue); if (value === 'telegram-stars') checkTgWalletBalance() }} className="space-y-6">
+          <Tabs id="admin-sections" value={adminTab} onValueChange={(value) => { setAdminTab(value as AdminTabValue); if (value === 'telegram-stars') checkTgWalletBalance() }} className="scroll-mt-24 space-y-6">
             <div className="rounded-xl border border-border bg-card/70 p-3 shadow-sm md:hidden">
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Admin menu</p>
               <Select value={adminTab} onValueChange={(value) => { setAdminTab(value as AdminTabValue); if (value === 'telegram-stars') checkTgWalletBalance() }}>
@@ -7553,6 +7554,8 @@ export default function AdminPage() {
               </TabsList>
             </div>
 
+            <TabsContent value="suppliers" className="space-y-6"><SupplierWorkspace onNavigate={value=>setAdminTab(value as AdminTabValue)}/></TabsContent>
+            <TabsContent value="display-order" className="space-y-6"><CatalogueDisplayOrder/></TabsContent>
             <TabsContent value="pocketfi-payments" className="space-y-6">
               <PocketfiPaymentChecker admin active={adminTab === 'pocketfi-payments'} />
             </TabsContent>

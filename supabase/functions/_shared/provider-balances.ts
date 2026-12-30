@@ -2,6 +2,7 @@ import { providerHttp } from "./provider-http.ts";
 import { providerRead, invalidateProviderRead } from "./provider-read-cache.ts";
 import { IStarProvider } from "./istar-provider.ts";
 import { isVisibleProvider, SMSBUS_DISPLAY_NAME } from "./provider-display.ts";
+import { accountSupplierBalance } from './account-supplier-read.ts';
 const env = (name: string) => typeof Deno==='undefined'?"":Deno.env.get(name)?.trim() || "";
 export type AccountBalance = {
   currency: string;
@@ -351,18 +352,21 @@ const definitions: Definition[] = [
     name: "Muabanvia",
     kind: "other",
     keys: ["MUABANVIA_API_KEY"],
+    read: async()=>parseAccountBalances(await accountSupplierBalance('muabanvia')),
   },
   {
     id: "shopclone",
     name: "ShopClone",
     kind: "other",
     keys: ["SHOPCLONE_API_KEY"],
+    read: async()=>parseAccountBalances(await accountSupplierBalance('shopclone')),
   },
   {
     id: "shopviaclone",
     name: "ShopViaClone",
     kind: "other",
     keys: ["SHOPVIACLONE_API_KEY"],
+    read: async()=>parseAccountBalances(await accountSupplierBalance('shopviaclone')),
   },
   {
     id: "anthropic",

@@ -17,6 +17,7 @@ import { format } from 'date-fns'
 // ── Types ─────────────────────────────────────────────────────────────────────
 type StarPricing = {
   preset_prices: Record<string, number>
+  presets?:Array<{id:string;label:string;quantity:number;description?:string|null;image_url?:string|null}>
 }
 
 type StarQuote = { quantity: number; price_ngn: number }
@@ -26,6 +27,8 @@ type PremiumProduct = {
   label: string
   months: number
   price_ngn: number
+  description?:string|null
+  image_url?:string|null
 }
 
 type TelegramOrder = {
@@ -172,8 +175,9 @@ function StarsTab({ pricing, onOrderCreated, isStaff }: { pricing: StarPricing |
       <div>
         <label className="mb-2 block text-sm font-medium">Select Amount</label>
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-          {STAR_PRESETS.map(qty => {
+          {(pricing?.presets?.map(p=>p.quantity)||STAR_PRESETS).map(qty => {
             const p = pricing?.preset_prices[String(qty)]
+            const copy=pricing?.presets?.find(p=>p.quantity===qty)
             return (
               <button
                 key={qty}
@@ -185,9 +189,11 @@ function StarsTab({ pricing, onOrderCreated, isStaff }: { pricing: StarPricing |
                 }`}
               >
                 <div className="flex items-center justify-center gap-1 mb-0.5">
-                  <Star className="h-3 w-3 text-amber-400 fill-amber-400" />
+                  {copy?.image_url?<img src={copy.image_url} alt="" className="h-6 w-6 rounded object-cover"/>:<Star className="h-3 w-3 text-amber-400 fill-amber-400" />}
                   <span className="font-bold text-sm">{qty >= 1000 ? `${qty / 1000}k` : qty}</span>
                 </div>
+                {copy?.label&&<p className="line-clamp-2 text-[10px]">{copy.label}</p>}
+                {copy?.description&&<p className="line-clamp-2 text-[10px] text-muted-foreground">{copy.description}</p>}
                 <p className="text-[11px] text-muted-foreground">{p ? `₦${p.toLocaleString()}` : '—'}</p>
               </button>
             )
@@ -336,8 +342,9 @@ function PremiumTab({ products, onOrderCreated, isStaff }: { products: PremiumPr
                   : 'border-border hover:border-purple-300'
               }`}
             >
-              <Crown className="h-5 w-5 text-purple-500 mx-auto mb-1" />
-              <p className="font-bold text-sm">{p.months} Months</p>
+              {p.image_url?<img src={p.image_url} alt="" className="mx-auto mb-1 h-8 w-8 rounded object-cover"/>:<Crown className="h-5 w-5 text-purple-500 mx-auto mb-1" />}
+              <p className="font-bold text-sm">{p.label||`${p.months} Months`}</p>
+              {p.description&&<p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{p.description}</p>}
               <p className="text-xs text-muted-foreground mt-0.5">
                 {p.price_ngn > 0 ? `₦${Number(p.price_ngn).toLocaleString()}` : 'Price TBD'}
               </p>

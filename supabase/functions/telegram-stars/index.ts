@@ -335,11 +335,14 @@ async function deductWallet(admin: SupabaseAdmin, userId: string, amount: number
 // Return retail quotes without disclosing supplier cost and markup settings.
 async function handleGetStarPricing(admin: SupabaseAdmin) {
   const config = await getStarPricingConfig(admin)
+  const products=await admin.from('telegram_products').select('id,label,quantity,store_description,image_url').eq('product_type','stars').eq('is_active',true).order('sort_order');
+  if(products.error)throw new Error('Star presets are temporarily unavailable');
+  const presets=(products.data||[]).filter((p:any)=>Number.isSafeInteger(p.quantity)&&p.quantity>=50&&p.quantity<=1000000);
   const presetPrices = Object.fromEntries(
-    [50, 150, 250, 1000, 2500].map((quantity) =>
+    presets.map((p:any)=>p.quantity).map((quantity:number) =>
       [quantity, calculateStarPriceNgn(quantity, config)]),
   )
-  return json({ success: true, data: { preset_prices: presetPrices } })
+  return json({ success: true, data: { preset_prices: presetPrices,presets:presets.map((p:any)=>({id:p.id,label:p.label,quantity:p.quantity,description:p.store_description||null,image_url:p.image_url||null})) } })
 }
 
 async function handleQuoteStars(admin: SupabaseAdmin, body: Record<string, unknown>) {
@@ -361,7 +364,7 @@ async function handleGetPremiumProducts(admin: SupabaseAdmin) {
   if (error) throw new Error(error.message)
   const products = (data || []).map((p: any) => {
     const livePrice = calcPremiumPriceNgn(p.months, premCfg)
-    return { id: p.id, label: p.label, months: p.months, price_ngn: livePrice || p.price_ngn }
+    return { id: p.id, label: p.label, months: p.months, price_ngn: livePrice || p.price_ngn,description:p.store_description||null,image_url:p.image_url||null }
   })
   return json({ success: true, data: products })
 }

@@ -1,5 +1,11 @@
 import {spawnSync} from 'node:child_process';
 const checks=[
+ ['Supplier workspace imports, sync and layout SQL','node',['scripts/supplier-workspace-test.mjs']],
+ ['Supplier workspace authorization and quote binding','node',['scripts/supplier-workspace-auth-test.mjs']],
+ ['Batched stock maintenance authorization and gates','node',['scripts/catalog/supplier-catalog-maintenance-test.mjs']],
+ ['Read-only supplier inspection','npx',['-y','deno','test','--allow-env','--node-modules-dir=none','scripts/supplier-workspace-read-test.ts']],
+ ['Gift card checkout and read-only admin quotes','node',['scripts/customer-giftcards-engine-test.mjs']],
+ ['Bitrefill customer catalogue privacy','node',['scripts/wallet-bitrefill-catalog-projection-test.mjs']],
  ['Recent supplier report authorization and freshness','node',['scripts/catalog/supplier-warning-auth-test.mjs']],
  ['Dated supplier reports without global warnings','node',['scripts/supplier-balance-reports-ui-test.mjs']],
  ['Fragment V1 background worker','node',['scripts/fragment-worker-test.mjs']],

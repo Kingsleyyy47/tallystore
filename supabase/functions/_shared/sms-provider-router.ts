@@ -445,11 +445,14 @@ async function fetchSmsCatalogue(
   force = false,
   admin?: any,
   countryCode = "US",
+  includeDisabled = false,
 ) {
   countryInfo(countryCode);
-  const policy=await smsRoutingState(admin);
+  const savedPolicy=await smsRoutingState(admin);
+  const policy=includeDisabled?{...savedPolicy,controls:{}}:savedPolicy;
   const enabledProviders=smsProvidersConfigured().filter(provider=>smsProviderAllowed(provider,policy,countryCode));
-  const cache = caches.get(countryCode);
+  const cacheKey=includeDisabled?`inspect:${countryCode}`:countryCode;
+  const cache = caches.get(cacheKey);
   if (!force && cache && cache.until > Date.now()) return cache;
   const diagnostics: Record<string, string> = {};
   const results = await Promise.allSettled(
@@ -521,7 +524,7 @@ async function fetchSmsCatalogue(
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
   const result = { until: Date.now() + 60_000, products, diagnostics };
-  caches.set(countryCode, result);
+  caches.set(cacheKey, result);
   return result;
 }
 
@@ -965,12 +968,12 @@ export async function smsDone(reference: string) {
 
 export async function smsCountries() { return providerRead("sms-countries",300_000,fetchSmsCountries) }
 
-export async function smsCatalogue(force=false,admin?:any,countryCode="US") {
+export async function smsCatalogue(force=false,admin?:any,countryCode="US",options:{includeDisabled?:boolean}={}) {
   const state=await smsRoutingState(admin);
-  const providers=smsProvidersConfigured().filter(provider=>state.controls[provider]!==false);
-  const key=`sms-catalogue:${countryCode}:${providers.sort().join(',')}`;
+  const providers=smsProvidersConfigured().filter(provider=>options.includeDisabled||state.controls[provider]!==false);
+  const key=`sms-catalogue:${countryCode}:${options.includeDisabled?'inspect:':''}${providers.sort().join(',')}`;
   if(force)invalidateProviderRead(key);
-  const catalogue=await providerRead(key,60_000,()=>fetchSmsCatalogue(true,admin,countryCode));
+  const catalogue=await providerRead(key,60_000,()=>fetchSmsCatalogue(true,admin,countryCode,options.includeDisabled===true));
   if(state.routing_strategy==='cheapest_funded')state.funding=await smsProviderFunding(providers);
   return {...catalogue,products:catalogue.products.map(product=>{
     const eligible=rankedSmsOffers(product.offers.filter(offer=>offer.count>0),state,product.code);

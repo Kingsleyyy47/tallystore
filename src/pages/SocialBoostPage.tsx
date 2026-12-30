@@ -242,6 +242,8 @@ const URL_PATTERNS: Record<string, RegExp> = {
 interface SmmService {
   id: string;
   name: string;
+  description?: string | null;
+  image_url?: string | null;
   category: string;
   platform: string;
   service_type: string;
@@ -867,10 +869,11 @@ export default function SocialBoostPage() {
                                 <div className="flex items-center justify-between gap-2 sm:gap-3">
                                   <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
                                     <div className={`shrink-0 ${isSelected ? 'rounded-lg bg-primary/10 p-1.5 sm:p-2' : 'p-1.5 sm:p-2'}`}>
-                                      <PlatformLogo name={service.platform || service.name} className="w-5 h-5 sm:w-6 sm:h-6" />
+                                      {service.image_url?<img src={service.image_url} alt="" loading="lazy" className="h-7 w-7 rounded object-cover"/>:<PlatformLogo name={service.platform || service.name} className="w-5 h-5 sm:w-6 sm:h-6" />}
                                     </div>
                                     <div className="flex-1 min-w-0">
                                       <p className="font-medium text-xs sm:text-sm line-clamp-2 leading-tight"><ServiceNameWithFlag name={service.name} /></p>
+                                      {service.description&&<p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{service.description}</p>}
                                       <div className="flex items-center gap-1.5 mt-0.5 sm:mt-1">
                                         <Badge variant="outline" className="text-[10px] sm:text-xs px-1 sm:px-1.5 py-0 h-4 sm:h-5">{service.platform || 'Other'}</Badge>
                                         <span className="text-[10px] sm:text-xs text-muted-foreground">

@@ -41,7 +41,7 @@ assert.equal(list.data[0].packages[0].value, 10)
 assert.equal(list.meta._next, 'next-page')
 assert.equal(detail.range.min, 5)
 assert.deepEqual(Object.keys(detail).sort(), [
-  'countries', 'currency', 'name', 'packages', 'product_id', 'range', 'recipient_type',
+  'countries', 'currency', 'description', 'image_url', 'name', 'packages', 'product_id', 'range', 'recipient_type',
 ])
 const malformed = publicBitrefillCatalog({
   ...rawProduct,
@@ -53,5 +53,7 @@ assert.equal(JSON.stringify(malformed).includes('private-'), false)
 assert.equal(malformed.countries.length, 1)
 assert.equal(malformed.packages.length, 1)
 assert.equal(malformed.currency, null)
+const alternative=publicBitrefillCatalog({id:'gift-2',name:'Native ID',packages:{ten:{id:'10',amount:10,price:8}}},'details');
+assert.equal(alternative.product_id,'gift-2');assert.equal(alternative.packages[0].package_id,'10');assert.equal(alternative.packages[0].value,10);assert.ok(!JSON.stringify(alternative).includes('price'));
 
 console.log('Bitrefill catalog list, search, and details project only customer-safe fields.')

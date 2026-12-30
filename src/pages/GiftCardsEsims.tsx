@@ -45,6 +45,8 @@ interface BitrefillRange {
 interface BitrefillProduct {
   product_id: string;
   name: string;
+  image_url?: string | null;
+  description?: string | null;
   currency?: string;
   recipient_type?: string;
   packages?: BitrefillPackage[];
@@ -649,7 +651,9 @@ function GiftCardsEsimsInner() {
                         onClick={() => handleSelectProduct(product)}
                       >
                         <CardContent className="p-3">
+                          {product.image_url&&<img src={product.image_url} alt="" loading="lazy" className="mb-2 h-10 w-10 rounded-lg object-cover"/>}
                           <p className="font-medium text-sm truncate">{product.name}</p>
+                          {product.description&&<p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{product.description}</p>}
                         </CardContent>
                       </Card>
                     ))}

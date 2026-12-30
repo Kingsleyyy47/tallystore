@@ -224,7 +224,7 @@ Deno.test("purchase refresh bypasses browsing cache for price, quantity, type an
         fresh: true,
       })
     );
-    equal(Object.keys(publicSmmService(current)).length, 11);
+    equal(Object.keys(publicSmmService(current)).length, 13);
   });
 });
 Deno.test("purchase fresh catalogue does not join an old browsing read in flight", async () => {
@@ -360,4 +360,12 @@ Deno.test('a temporary enabled-service RPC failure retries its read without trea
   state.admin.rpc=async(...args:any[])=>++attempts===1?{data:null,error:{code:'57014'}}:rpc(...args);
   equal((await liveSmmCatalogue(state.admin)).length,1);equal(attempts,2);
  });
+});
+Deno.test('supplier import copy and markup survive a live boosting refresh without altering route identity',async()=>{
+ await fixture(async state=>{
+  state.enabled=[stored(123,{store_name:'My followers',store_description:'Store description',store_image_url:'https://synthetic.invalid/image.png',store_markup_percent:25,store_category:'My collection'})]
+  const current=(await liveSmmCatalogue(state.admin,{internal:true}))[0]
+  equal(current.name,'My followers');equal(current.description,'Store description');equal(current.category,'My collection');equal(current.price_ngn,2500)
+  equal(current._live_smm_routes[0].serviceId,123);equal(current.min_quantity,10);equal(current.max_quantity,1000)
+ })
 });

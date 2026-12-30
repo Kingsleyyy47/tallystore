@@ -58,7 +58,7 @@ function harness(options={}) {
       calls.rpc.push({name,args:native(args)});calls.events.push(name)
       if(name==='get_customer_bitrefill_pricing') {
         assert.equal(args.p_kind,'gift_card');assert.equal(args.p_currency,'EUR');assert.equal(args.p_package_id,packageId)
-        return {data:{success:true,mode:options.pricingMode||'amount',value:options.pricingValue??7,source:'denomination'},error:null}
+        return {data:{success:true,mode:options.pricingMode||'amount',value:options.pricingValue??7,source:options.pricingSource||'denomination'},error:null}
       }
       if(name==='get_customer_giftcard_replay') {
         calls.replay++;assert.equal(args.p_user_id,buyer)
@@ -327,4 +327,16 @@ const hanging=new Request('https://synthetic.invalid/customer-giftcards',{method
 const started=Date.now()
 assert.equal((await h.edge(hanging)).status,408);assert.ok(Date.now()-started<6500,'cancellation cannot delay body deadline')
 assert.equal(h.calls.auth,0);assert.equal(h.calls.post,0)
+
+// Read-only import previews are admin-only and never enter create/pay/capture.
+for(const options of [{},{staff:true},{admin:true,suspended:true}]){
+ h=harness(options);result=await h.post({action:'admin_product',product_id:'synthetic-gift'});
+ assert.equal(result.status,401);assert.equal(h.calls.get,0);assert.equal(h.calls.post,0);assert.equal(h.calls.reserve,0);
+}
+h=harness({admin:true,blocked:true});result=await h.post({action:'admin_product',product_id:'synthetic-gift'});
+assert.equal(result.body.success,true);assert.equal(result.body.product.product_id,'synthetic-gift');assert.equal(h.calls.post,0);assert.equal(h.calls.reserve,0);
+h=harness({admin:true,blocked:true});result=await h.post({action:'admin_quote',product_id:'synthetic-gift',package_id:packageId,unit_value:10,quantity:1,markup_percent:50});
+assert.equal(result.body.success,true);assert.equal(result.body.quote.unit_amount_ngn,260);assert.equal(result.body.pricing_source,'denomination');assert.equal(h.calls.post,0);assert.equal(h.calls.reserve,0);
+h=harness({admin:true,pricingSource:'product'});result=await h.post({action:'admin_quote',product_id:'synthetic-gift',package_id:packageId,unit_value:10,quantity:1,markup_percent:50});
+assert.equal(result.body.success,true);assert.equal(result.body.quote.unit_amount_ngn,380);assert.equal(h.calls.post,0);assert.equal(h.calls.reserve,0);
 console.log('Customer gift-card actual handler: private unit/launch gates, JWT-only ownership, per-unit rounding, stable replay, real unpaid validators, one create/pay, held ambiguity/partial delivery, captured-only redemption projection, owned GET reconciliation and body bounds passed with synthetic adapters only.')

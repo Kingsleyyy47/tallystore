@@ -9,6 +9,8 @@ export type SmsCardService = {
   multiple_sms?: boolean;
   available_count: number;
   price_ngn: number;
+  image_url?: string | null;
+  description?: string | null;
 };
 const countryNames = new Intl.DisplayNames(["en"], { type: "region" });
 export function smsCardTitle(service: SmsCardService) {
@@ -75,7 +77,7 @@ export function SmsServiceIcon(
       aria-hidden="true"
       className={`grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl bg-white p-2 shadow-sm ${className}`}
     >
-      {name.includes("microsoft") || name.includes("outlook")
+      {service.image_url?<img src={service.image_url} alt="" loading="lazy" className="h-9 w-9 rounded object-contain"/>:name.includes("microsoft") || name.includes("outlook")
         ? (
           <svg viewBox="0 0 24 24" className="h-8 w-8">
             <path fill="#f35325" d="M1 1h10v10H1z" />
@@ -139,6 +141,7 @@ export function SmsServiceCard(
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
           {smsMessageMode(service)}
         </p>
+        {service.description&&<p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{service.description}</p>}
       </div>
       <span className="shrink-0 rounded-full bg-[#7566f5] px-3 py-2 text-sm font-bold text-white">
         {smsCardPrice(service.price_ngn)}

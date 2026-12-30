@@ -51,3 +51,7 @@ verify_jwt = false
 
 [functions.fragment-webhook]
 verify_jwt = false
+
+# Authenticated admin/staff or private due-only catalogue scheduler.
+[functions.supplier-workspace]
+verify_jwt = false

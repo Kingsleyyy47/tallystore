@@ -17,6 +17,7 @@ const object = (value: unknown): Record<string, unknown> | null => value && type
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
 const hasControl = (value: string) => Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
 const fields: Record<string, readonly string[]> = {
+  admin_product:['action','product_id'],admin_quote:['action','product_id','package_id','unit_value','quantity','markup_percent'],
   details: ['action','product_id'], quote: ['action','product_id','package_id','unit_value','quantity'],
   purchase: ['action','product_id','package_id','unit_value','quantity','expected_amount_ngn','idempotency_key'],
   status: ['action','order_id'], order: ['action','order_id'], orders: ['action'],
@@ -73,9 +74,9 @@ async function blockedProducts(admin: any): Promise<Set<string>> {
   if (!Array.isArray(rows) || rows.some(row => !object(row) || !productId(row.product_id))) throw new Error('CATALOG_UNAVAILABLE')
   return new Set(rows.map(row => row.product_id))
 }
-async function product(provider: GiftCardProvider,admin: any,value: unknown) {
+async function product(provider: GiftCardProvider,admin: any,value: unknown,allowBlocked=false) {
   if (!productId(value)) throw new Error('INVALID_REQUEST')
-  if ((await blockedProducts(admin)).has(value)) throw new Error('NO_STOCK')
+  if (!allowBlocked&&(await blockedProducts(admin)).has(value)) throw new Error('NO_STOCK')
   const parsed = parseGiftCardProduct(await provider.product(value),value)
   if (!parsed) throw new Error('NO_STOCK')
   return parsed
@@ -148,9 +149,9 @@ async function rateToNgn(currency: GiftCardQuote['billing_currency'],admin: any)
   if (!Number.isFinite(usd) || usd <= 0 || !Number.isFinite(age) || age < -300000 || age > 300000) throw new Error('PRICE_UNAVAILABLE')
   return multiply(decimal(usdRate),decimal(usd))
 }
-async function makeQuote(provider: GiftCardProvider,admin: any,body: Record<string, unknown>) {
+async function makeQuote(provider: GiftCardProvider,admin: any,body: Record<string, unknown>,options:{allowBlocked?:boolean;markup?:number}={}) {
   const unit = priceUnit()
-  const selected = await product(provider,admin,body.product_id)
+  const selected = await product(provider,admin,body.product_id,options.allowBlocked===true)
   const selection = selectGiftCardUnit(selected,body.package_id,body.unit_value)
   if (!selection || !Number.isSafeInteger(body.quantity) || (body.quantity as number) < 1 || (body.quantity as number) > 20) throw new Error('INVALID_REQUEST')
   const account = merchant(await provider.balance(),unit)
@@ -159,8 +160,9 @@ async function makeQuote(provider: GiftCardProvider,admin: any,body: Record<stri
   const supplierUnit = numeric(supplierDecimal)
   if (unit === 'satoshi' && !Number.isSafeInteger(supplierUnit)) throw new Error('PRICE_UNAVAILABLE')
   const rate = await rateToNgn(account.currency,admin)
-  const pricing = await rpc(admin,'get_customer_bitrefill_pricing',{ p_kind:'gift_card',p_product_id:selected.product_id,
+  const savedPricing=await rpc(admin,'get_customer_bitrefill_pricing',{ p_kind:'gift_card',p_product_id:selected.product_id,
     p_package_id:selection.package_id,p_unit_value:selection.unit_value,p_currency:selected.currency })
+  const pricing=options.markup!==undefined&&savedPricing.source!=='denomination'?{mode:'percent',value:options.markup,source:'product'}:savedPricing
   if (!Number.isFinite(pricing.value) || pricing.value < 0
     || (pricing.mode === 'amount' ? pricing.value > 1_000_000_000 : pricing.mode !== 'percent' || pricing.value > 1000)) throw new Error('PRICE_UNAVAILABLE')
   const supplierNgn = multiply({ numerator:supplierDecimal.numerator,
@@ -174,7 +176,7 @@ async function makeQuote(provider: GiftCardProvider,admin: any,body: Record<stri
     unit_value:selection.unit_value,currency:selected.currency,quantity,amount_ngn:unitAmount * quantity,
     provider_price:numeric(multiply(supplierDecimal,decimal(quantity))),billing_currency:account.currency })
   if (!quote) throw new Error('PRICE_UNAVAILABLE')
-  return { quote,account }
+  return { quote,account,pricing_source:pricing.source }
 }
 function publicQuote(quote: GiftCardQuote) {
   return { product_id:quote.product_id,product_name:quote.product_name,package_id:quote.package_id,unit_value:quote.unit_value,
@@ -313,6 +315,17 @@ async function purchase(body: Record<string,unknown>,admin: any,userId: string) 
   return unknown(admin,userId,orderId)
 }
 async function handle(body: Record<string,unknown>,admin: any,userId: string) {
+  if(body.action==='admin_quote'||body.action==='admin_product'){
+    const provider=new GiftCardProvider(Deno.env.get('BITREFILL_API_KEY')||'')
+    if(body.action==='admin_quote'){
+      const markup=body.markup_percent==null?undefined:Number(body.markup_percent)
+      if(markup!==undefined&&(!Number.isFinite(markup)||markup<0||markup>1000))throw new Error('INVALID_REQUEST')
+      const computed=await makeQuote(provider,admin,body,{allowBlocked:true,markup})
+      return {success:true,quote:publicQuote(computed.quote),pricing_source:computed.pricing_source}
+    }
+    const p=await product(provider,admin,body.product_id,true)
+    return {success:true,product:{product_id:p.product_id,product_name:p.product_name,currency:p.currency,packages:p.packages.map(u=>({package_id:u.package_id,unit_value:u.unit_value})),range:p.range&&{min:p.range.min,max:p.range.max,step:p.range.step}}}
+  }
   if (body.action === 'purchase') return purchase(body,admin,userId)
   if (body.action === 'orders') {
     const { data,error } = await admin.from('customer_giftcard_orders')
@@ -369,7 +382,9 @@ export async function handler(req: Request): Promise<Response> {
     const admin = createClient(url,serviceKey,{ auth:{ persistSession:false } })
     const { data:profile,error:profileError } = await admin.from('profiles').select('is_admin,is_staff,account_suspended').eq('id',user.id).maybeSingle()
     if (profileError || !profile || profile.account_suspended === true) throw new Error('UNAUTHORIZED')
-    if (profile.is_admin === true || profile.is_staff === true) throw new Error('CUSTOMER_ONLY')
+    if(body.action==='admin_quote'||body.action==='admin_product'){
+      if(profile.is_admin!==true)throw new Error('UNAUTHORIZED')
+    }else if (profile.is_admin === true || profile.is_staff === true) throw new Error('CUSTOMER_ONLY')
     return send(await handle(body,admin,user.id))
   } catch (error) {
     const code = error instanceof Error && safeCodes.has(error.message) ? error.message : 'GIFT_CARDS_UNAVAILABLE'

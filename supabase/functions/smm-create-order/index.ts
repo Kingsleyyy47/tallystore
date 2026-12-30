@@ -841,7 +841,7 @@ serve(async (req) => {
       }
       if (blockers.length > 0 || (activeOrders?.length||0)>=50) {
         throw new Error(
-          `You already have an active order for this link (${(blockers[0]||activeOrders[0]).reference}). ` +
+          `You already have an active order for this link (${(blockers[0]||activeOrders?.[0])?.reference||'pending'}). ` +
           `Please wait for it to complete before placing a new one.`
         );
       }

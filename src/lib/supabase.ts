@@ -327,6 +327,7 @@ export interface Category {
   description?: string
   is_active: boolean
   created_at: string
+  display_order?: number | null
 }
 
 export interface ProductGroup {
@@ -349,10 +350,12 @@ export interface ProductGroup {
   auto_restock_enabled?: boolean
   restock_buffer_days?: number
   quantity_discount_tiers?: QuantityDiscountTier[]
+  display_order?: number | null
+  image_url?: string | null
 }
 
 export const PUBLIC_PRODUCT_GROUP_COLUMNS =
-  'id,category_id,name,description,price,features,stock_count,availability_status,is_sellable,is_active,created_at,quantity_discount_tiers'
+  'id,category_id,name,description,price,features,stock_count,availability_status,is_sellable,is_active,created_at,quantity_discount_tiers,display_order,image_url'
 
 export interface QuantityDiscountTier {
   min_qty: number
@@ -448,7 +451,7 @@ export async function getCategories(): Promise<Category[]> {
         setTimeout(() => resolve({ data: null, error: new Error('getCategories timeout') }), 12000)
       )
       const { data, error } = await Promise.race([
-        supabase.from('categories').select('*').eq('is_active', true).order('name'),
+        supabase.from('categories').select('*').eq('is_active', true).order('display_order',{nullsFirst:false}).order('name'),
         timeout,
       ])
       if (error) { console.error('Supabase error:', error); throw error }
@@ -469,7 +472,7 @@ export async function getCategories(): Promise<Category[]> {
 // Staff catalog editing needs a fresh category list and a visible read error.
 export async function getCategoriesStrict(signal?: AbortSignal): Promise<Category[]> {
   const { data, error } = await supabase.from('categories').select('*')
-    .eq('is_active', true).order('name').abortSignal(signal ?? new AbortController().signal)
+    .eq('is_active', true).order('display_order',{nullsFirst:false}).order('name').abortSignal(signal ?? new AbortController().signal)
   if (error || !Array.isArray(data)) throw new Error('Categories are temporarily unavailable.')
   return data
 }

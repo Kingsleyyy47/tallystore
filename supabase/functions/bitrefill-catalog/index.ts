@@ -47,19 +47,18 @@ export interface BitrefillProductsResponse {
 }
 
 function publicBitrefillProduct(product: BitrefillProduct) {
+  const packages=Array.isArray(product.packages)?product.packages:Object.values(product.packages||{});
   return {
-    product_id: typeof product.product_id === 'string' ? product.product_id : '',
+    product_id: typeof (product.product_id??product.id) === 'string' ? product.product_id??product.id : '',
     name: typeof product.name === 'string' ? product.name : '',
+    image_url: typeof product.store_image_url==='string'?product.store_image_url:null,
+    description: typeof product.store_description==='string'?product.store_description:null,
     countries: Array.isArray(product.countries)
       ? product.countries.filter((country) => typeof country === 'string')
       : [],
     currency: typeof product.currency === 'string' ? product.currency : null,
     recipient_type: typeof product.recipient_type === 'string' ? product.recipient_type : null,
-    packages: Array.isArray(product.packages)
-      ? product.packages
-        .filter((item) => typeof item?.package_id === 'string' && Number.isFinite(item.value))
-        .map((item) => ({ package_id: item.package_id, value: item.value }))
-      : [],
+    packages:packages.filter((item:any)=>typeof(item?.package_id??item?.id)==='string'&&Number.isFinite(item?.value??item?.amount)).map((item:any)=>({package_id:item.package_id??item.id,value:item.value??item.amount})),
     range: product.range &&
       Number.isFinite(product.range.min) &&
       Number.isFinite(product.range.max) &&
@@ -120,6 +119,18 @@ export interface BitrefillBalance {
   currency: string;
 }
 
+function catalogueReadParams(limit:number,cursor?:string){
+  const size=Number.isFinite(Number(limit))?Math.max(1,Math.min(50,Math.trunc(Number(limit)))):50;
+  const params=new URLSearchParams({limit:String(size)});
+  if(cursor){
+    let start=/^\d+$/.test(cursor)?cursor:null;
+    if(!start)try{const next=new URL(cursor,BITREFILL_API_URL);start=next.searchParams.get('start');if(!start&&next.searchParams.get('cursor'))params.set('cursor',next.searchParams.get('cursor')!)}catch{}
+    if(start){if(!/^\d+$/.test(start)||Number(start)>1000000)throw new Error('Invalid catalogue page');params.set('start',start)}
+    else if(!params.has('cursor'))params.set('cursor',cursor);
+  }
+  return params;
+}
+
 export class BitrefillClient {
   private config: BitrefillConfig;
 
@@ -161,14 +172,13 @@ export class BitrefillClient {
 
   /** Browse catalog, paginated */
   async listProducts(limit = 50, cursor?: string): Promise<BitrefillProductsResponse> {
-    const params = new URLSearchParams({ limit: String(limit) });
-    if (cursor) params.set('cursor', cursor);
+    const params = catalogueReadParams(limit,cursor);
     return this.makeRequest(`/products?${params.toString()}`);
   }
 
   /** Search catalog by query string */
-  async searchProducts(query: string, limit = 50): Promise<BitrefillProductsResponse> {
-    const params = new URLSearchParams({ q: query, limit: String(limit) });
+  async searchProducts(query: string, limit = 50, cursor?:string): Promise<BitrefillProductsResponse> {
+    const params = catalogueReadParams(limit,cursor);params.set('q',query);
     return this.makeRequest(`/products/search?${params.toString()}`);
   }
 
@@ -279,21 +289,14 @@ serve(async (req) => {
     // Load the admin-curated blocklist (app_settings.bitrefill_blocked_products,
     // a JSON array of { product_id, name }) so blocked brands never reach
     // customers via list/search, regardless of which client calls this.
+    const customAdmin=createClient(Deno.env.get('SUPABASE_URL')||'',Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')||'',{auth:{persistSession:false}});
     let blockedIds = new Set<string>();
-    try {
-      const { data: blockSetting } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'bitrefill_blocked_products')
-        .single();
-      if (blockSetting?.value) {
-        const parsed = JSON.parse(blockSetting.value);
-        if (Array.isArray(parsed)) {
-          blockedIds = new Set(parsed.map((p: { product_id: string }) => p.product_id));
-        }
-      }
-    } catch (_err) {
-      // no blocklist configured — nothing to filter
+    const {data:blockSetting,error:blockError}=await customAdmin.from('app_settings').select('value').eq('key','bitrefill_blocked_products').maybeSingle();
+    if(blockError)throw new Error('Bitrefill blocklist unavailable');
+    if(blockSetting?.value){
+      const parsed=JSON.parse(blockSetting.value);
+      if(!Array.isArray(parsed)||parsed.some((p:any)=>typeof p?.product_id!=='string'))throw new Error('Bitrefill blocklist invalid');
+      blockedIds=new Set(parsed.map((p:any)=>p.product_id));
     }
 
     let result;
@@ -308,13 +311,13 @@ serve(async (req) => {
         // category is supported as part of the query string convention Bitrefill
         // uses for filtering (e.g. "gift card" vs "esim"); kept simple here.
         const q = category ? `${query} ${category}` : query;
-        result = await bitrefill.searchProducts(q, limit || 50);
+        result = await bitrefill.searchProducts(q, limit || 50, cursor);
         break;
       }
       case 'details': {
         if (!product_id) throw new Error('product_id is required for details');
         result = await bitrefill.getProductDetails(product_id);
-        if (blockedIds.has(result.product_id)) {
+        if (blockedIds.has(result.product_id??result.id)) {
           throw new Error('This product is no longer available.');
         }
         break;
@@ -329,10 +332,16 @@ serve(async (req) => {
     if ((action === 'list' || action === 'search') && blockedIds.size > 0 && result?.data) {
       result = {
         ...result,
-        data: result.data.filter((p: { product_id: string }) => !blockedIds.has(p.product_id)),
+        data: result.data.filter((p: { product_id?: string;id?:string }) => !blockedIds.has(p.product_id??p.id??'')),
       };
     }
 
+    const catalogueItems=action==='details'?[result]:Array.isArray(result?.data)?result.data:[];
+    const custom=await customAdmin.rpc('supplier_store_presentations',{p_family:'giftcards',p_keys:catalogueItems.map((p:any)=>p.product_id??p.id)});
+    if(custom.error)throw new Error('Bitrefill catalog customization unavailable');
+    const customById=new Map((custom.data||[]).map((p:any)=>[p.native_key,p]));
+    const customise=(p:any)=>{const copy:any=customById.get(p.product_id??p.id);return {...p,name:copy?.name||p.name,store_image_url:copy?.image_url||null,store_description:copy?.description||null}};
+    result=action==='details'?customise(result):{...result,data:catalogueItems.map(customise)};
     return new Response(
       JSON.stringify({
         success: true,

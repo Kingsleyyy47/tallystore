@@ -82,6 +82,18 @@ export interface BitrefillBalance {
   currency: string;
 }
 
+function catalogueReadParams(limit:number,cursor?:string){
+  const size=Number.isFinite(Number(limit))?Math.max(1,Math.min(50,Math.trunc(Number(limit)))):50;
+  const params=new URLSearchParams({limit:String(size)});
+  if(cursor){
+    let start=/^\d+$/.test(cursor)?cursor:null;
+    if(!start)try{const next=new URL(cursor,BITREFILL_API_URL);start=next.searchParams.get('start');if(!start&&next.searchParams.get('cursor'))params.set('cursor',next.searchParams.get('cursor')!)}catch{}
+    if(start){if(!/^\d+$/.test(start)||Number(start)>1000000)throw new Error('Invalid catalogue page');params.set('start',start)}
+    else if(!params.has('cursor'))params.set('cursor',cursor);
+  }
+  return params;
+}
+
 export class BitrefillClient {
   private config: BitrefillConfig;
 
@@ -124,14 +136,13 @@ export class BitrefillClient {
 
   /** Browse catalog, paginated */
   async listProducts(limit = 50, cursor?: string): Promise<BitrefillProductsResponse> {
-    const params = new URLSearchParams({ limit: String(limit) });
-    if (cursor) params.set('cursor', cursor);
+    const params = catalogueReadParams(limit,cursor);
     return this.makeRequest(`/products?${params.toString()}`);
   }
 
   /** Search catalog by query string */
-  async searchProducts(query: string, limit = 50): Promise<BitrefillProductsResponse> {
-    const params = new URLSearchParams({ q: query, limit: String(limit) });
+  async searchProducts(query: string, limit = 50, cursor?:string): Promise<BitrefillProductsResponse> {
+    const params = catalogueReadParams(limit,cursor);params.set('q',query);
     return this.makeRequest(`/products/search?${params.toString()}`);
   }
 

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { compareDisplayOrder } from '@/lib/catalogueDisplayOrder'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -297,6 +298,7 @@ export default function CategoryPage() {
   const revenueOsCanRank = recommendationAutomationEnabled && croAssignment.rankingEnabled
   // Filter and sort product groups
   const filteredProductGroups = [...retrievedProductGroups].sort((a, b) => {
+    if(sortBy==='recommended'&&!searchTerm.trim()){const manual=compareDisplayOrder(a,b);if(manual)return manual}
     const availableA = isCustomerSellableProduct(a), availableB = isCustomerSellableProduct(b)
     if (availableA !== availableB) return availableA ? -1 : 1
     switch (sortBy) {

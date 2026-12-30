@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { compareDisplayOrder } from '@/lib/catalogueDisplayOrder'
 import { useNavigate } from 'react-router-dom'
 import { Loader2, RefreshCw, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -290,7 +291,7 @@ export default function ProductsPage() {
         count: productCountByCategory[category.id] || 0,
       }))
       .filter((entry) => entry.count > 0)
-      .sort((a, b) => b.count - a.count || a.category.name.localeCompare(b.category.name))
+      .sort((a, b) => compareDisplayOrder(a.category,b.category) || b.count - a.count || a.category.name.localeCompare(b.category.name))
 
     return ranked
   }, [categories, productCountByCategory])
@@ -359,6 +360,7 @@ export default function ProductsPage() {
     const searched = [...retrievedProductGroups]
 
     return searched.sort((a, b) => {
+      if(sortMode==='recommended'&&!query){const manual=compareDisplayOrder(a,b);if(manual)return manual}
       const aPurchasable = isPurchasable(a)
       const bPurchasable = isPurchasable(b)
       if (aPurchasable !== bPurchasable) return aPurchasable ? -1 : 1

@@ -7,6 +7,7 @@ import type { Category, ProductGroup } from '@/lib/supabase'
 import { useCurrency } from '@/contexts/CurrencyContext'
 import { isCustomerSellableProduct, isCustomerVisibleProduct } from '@/lib/productAvailability'
 import { getProductIconName } from '@/lib/categoryStyles'
+import { compareDisplayOrder } from '@/lib/catalogueDisplayOrder'
 
 type Props = {
   categories: Category[]
@@ -45,7 +46,7 @@ function ProductRow({ product, category, onBuy, onImpression }: { product: Produ
   return (
     <div ref={rowRef} className="flex items-center gap-3 border-b border-slate-100 px-4 py-4 last:border-b-0 dark:border-white/10 sm:gap-4 sm:px-5">
       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-100 dark:bg-white/10 sm:h-12 sm:w-12">
-        <CategoryLogo name={getProductIconName(product.name, category.name)} className="h-8 w-8" iconClassName="h-7 w-7" />
+        {product.image_url?<img src={product.image_url} alt="" loading="lazy" className="h-9 w-9 rounded-lg object-cover"/>:<CategoryLogo name={getProductIconName(product.name, category.name)} className="h-8 w-8" iconClassName="h-7 w-7" />}
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold leading-snug text-slate-900 dark:text-white">{product.name.trim()}</p>
@@ -93,7 +94,7 @@ function categoryHeaderTone(name: string) {
 
 export default function GroupedProductCatalog({ categories, products, selectedCategory, searching = false, onSelectCategory, onBuy, onImpression }: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
-  const visibleCategories = selectedCategory === 'all' ? categories : categories.filter((category) => category.id === selectedCategory)
+  const visibleCategories = [...(selectedCategory === 'all' ? categories : categories.filter((category) => category.id === selectedCategory))].sort(compareDisplayOrder)
   const sections = visibleCategories.map((category) => ({
     category,
     products: products.filter((product) => product.category_id === category.id && isCustomerVisibleProduct(product)),
@@ -109,7 +110,7 @@ export default function GroupedProductCatalog({ categories, products, selectedCa
       const isAll = selectedCategory === 'all'
       const isExpanded = expanded[category.id] === true
       const shown = isAll && !searching && !isExpanded ? categoryProducts.slice(0, 3) : categoryProducts
-      const regions = !isAll && categoryProducts.length > 5 ? groupProductsByRegion(shown) : []
+      const regions = !isAll && categoryProducts.length > 5 && !categoryProducts.some(product=>product.display_order!=null) ? groupProductsByRegion(shown) : []
       return <section key={category.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-card">
         <div className={`relative overflow-hidden border-b px-4 py-3.5 sm:px-5 ${headerTone.surface}`}>
           <div aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${headerTone.rail}`} />
