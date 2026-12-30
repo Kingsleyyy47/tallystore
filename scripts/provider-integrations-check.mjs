@@ -1,5 +1,7 @@
 import {spawnSync} from 'node:child_process';
 const checks=[
+ ['Recent supplier report authorization and freshness','node',['scripts/catalog/supplier-warning-auth-test.mjs']],
+ ['Dated supplier reports without global warnings','node',['scripts/supplier-balance-reports-ui-test.mjs']],
  ['Fragment V1 background worker','node',['scripts/fragment-worker-test.mjs']],
  ['Fragment V1 delivery SQL','node',['scripts/fragment-delivery-pglite-test.mjs']],
  ['Fragment V1 checkout','node',['scripts/fragment-checkout-handler-test.mjs']],

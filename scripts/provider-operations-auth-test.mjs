@@ -6,6 +6,7 @@ const source=readFileSync('supabase/functions/provider-operations/index.ts','utf
 let fixture,handler;
 const admin={auth:{getUser:async()=>({data:{user:fixture.signedIn?{id:'staff-user'}:null},error:fixture.signedIn?null:{message:'not signed in'}})},from(table){return {select(){return this},eq(){return this},order(){return this},limit(){return this},single:async()=>({data:fixture.profile,error:null}),maybeSingle:async()=>({data:null,error:null})}},rpc:async(name,args)=>{fixture.writes++;assert.ok(['set_sms_provider_enabled','set_sms_international_provider'].includes(name));assert.equal(args.p_actor,'staff-user');return {data:{success:true,provider:args.p_provider,enabled:args.p_enabled},error:null}}};
 const globals={Request,Response,Headers,AbortSignal,JSON,Promise,Date,Object,String,Error,
+ recentSupplierBalanceReports:async(db)=>{fixture.reportReads=(fixture.reportReads||0)+1;assert.equal(db,admin);return {reports:[],available:true}},
  Deno:{env:{get:key=>key==='SUPABASE_URL'?'https://fixture.supabase.invalid':key==='SUPABASE_SERVICE_ROLE_KEY'?'synthetic-service-secret':''},serve:fn=>handler=fn},
  createClient:()=>admin,fetch:async()=>new Response('',{status:401}),
  providerBalances:async()=>[{id:'getatext',name:'GetAText',configured:true,status:'ready',balances:[{currency:'USD',available:'1.50'}]}],
@@ -17,7 +18,9 @@ const request=async(body,authorization='Bearer user-token')=>{const response=awa
 fixture={signedIn:false,profile:{is_admin:false,is_staff:false},writes:0,syncs:0};assert.equal((await request({action:'snapshot'},'')).status,401);
 fixture.signedIn=true;assert.equal((await request({action:'snapshot',is_admin:true})).status,403);
 fixture.profile={is_staff:true,account_suspended:true};assert.equal((await request({action:'snapshot'})).status,403);
+assert.equal(fixture.reportReads||0,0);
 fixture.profile={is_staff:true,account_suspended:false};const snapshot=await request({action:'snapshot'});assert.equal(snapshot.status,200);assert.equal(snapshot.body.accounts[0].balances[0].available,'1.50');assert.equal(JSON.stringify(snapshot).includes('synthetic-service-secret'),false);
+assert.deepEqual(snapshot.body.supplier_balance_reports,[]);assert.equal(snapshot.body.supplier_balance_reports_available,true);assert.equal(fixture.reportReads,1);
 assert.equal((await request({action:'sync_now'})).status,403);assert.equal(fixture.syncs,0);assert.equal((await request({action:'set_international_provider',provider:'smsbus'})).status,400);
 assert.equal((await request({action:'toggle_sms',provider:'getatext',enabled:false,actor_id:'forged-user'})).status,200);assert.equal(fixture.writes,1);
 assert.equal((await request({action:'toggle_sms',provider:'korapay',enabled:true})).status,400);assert.equal(fixture.writes,1);

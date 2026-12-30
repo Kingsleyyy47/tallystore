@@ -3,6 +3,25 @@ const PROVIDERS = new Set(['muabanvia', 'shopclone', 'shopviaclone'])
 const SOURCES = new Set(['process-purchase', 'auto-restock', 'manual-restock'])
 const BALANCE_CODES = new Set(['INSUFFICIENT_BALANCE', 'INSUFFICIENT_FUNDS', 'LOW_BALANCE', 'NO_BALANCE', 'NOT_ENOUGH_MONEY'])
 
+// Keep durable incident history without presenting an old failure as live funds.
+// Call only after staff/admin authorization. No supplier requests or paid probes.
+export async function recentSupplierBalanceReports(admin, now = Date.now()) {
+  try {
+    const { data, error } = await admin.from('supplier_balance_alerts')
+      .select('provider, alert_code, last_seen_at').is('resolved_at', null)
+      .gte('last_seen_at', new Date(now - 24 * 60 * 60 * 1000).toISOString())
+      .lte('last_seen_at', new Date(now).toISOString()).order('provider').limit(5)
+    if (error || !Array.isArray(data)) return { reports: [], available: false }
+    const reports = data.filter(row => {
+      const observed = Date.parse(row?.last_seen_at)
+      return [...PROVIDERS, 'bitrefill', 'daisysms'].includes(row?.provider) &&
+        row.alert_code === 'insufficient_balance' && Number.isFinite(observed) &&
+        observed <= now && observed >= now - 24 * 60 * 60 * 1000
+    }).map(({ provider, alert_code, last_seen_at }) => ({ provider, alert_code, last_seen_at }))
+    return { reports, available: true }
+  } catch { return { reports: [], available: false } }
+}
+
 export function classifySupplierBalanceFailure(response, { confirmedBalance, httpStatus } = {}) {
   if (typeof confirmedBalance === 'number' && Number.isFinite(confirmedBalance) && confirmedBalance <= 0) return 'insufficient_balance'
   // Gateways/timeouts cannot prove that the supplier rejected an order.

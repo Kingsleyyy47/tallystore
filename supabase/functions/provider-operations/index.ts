@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.119.0";
 import { providerBalances } from "../_shared/provider-balances.ts";
+import { recentSupplierBalanceReports } from "../_shared/supplier-balance-alerts.mjs";
 import {
   invalidateSmsPolicy,
   SMS_PROVIDER_IDS,
@@ -109,12 +110,13 @@ Deno.serve(async (req) => {
       }
       return json(await syncProviderCatalogues(admin));
     }
-    const [accounts, state, lastSync] = await Promise.all([
+    const [accounts, state, lastSync, supplierReports] = await Promise.all([
       providerBalances(),
       smsRoutingState(admin, undefined, true),
       admin.from("provider_catalog_sync_runs").select(
         "started_at,finished_at,status,stats",
       ).order("started_at", { ascending: false }).limit(1).maybeSingle(),
+      recentSupplierBalanceReports(admin),
     ]);
     const sms = SMS_PROVIDER_IDS.filter(provider=>accounts.some(account=>account.id===provider)).map((provider) => {
       const account = accounts.find((row) => row.id === provider)!;
@@ -147,6 +149,8 @@ Deno.serve(async (req) => {
     return json({
       success: true,
       accounts,
+      supplier_balance_reports: supplierReports.reports,
+      supplier_balance_reports_available: supplierReports.available,
       sms,
       is_admin: isAdmin,
       balance_cache_seconds: 60,

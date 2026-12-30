@@ -13,7 +13,6 @@ import AnnouncementBanner from '@/components/AnnouncementBanner'
 import CustomerMaintenanceGate from '@/components/CustomerMaintenanceGate'
 import GlobalPaymentChecker from '@/components/GlobalPaymentChecker'
 import LoginWelcomeDialog from '@/components/LoginWelcomeDialog'
-import SupplierWarningDialog from '@/components/SupplierWarningDialog'
 import ChatWidget from '@/components/ChatWidget'
 import MobileBottomNav from '@/components/MobileBottomNav'
 import VisitorTracker from '@/components/VisitorTracker'
@@ -83,7 +82,6 @@ const StoreApp = () => {
           <InstallPromptBanner />
           <AuthProvider>
           <LoginWelcomeDialog />
-          <SupplierWarningDialog />
           <CurrencyProvider>
             <VisitorTracker />
             <GlobalPaymentChecker />

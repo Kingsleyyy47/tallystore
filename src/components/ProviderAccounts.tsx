@@ -5,9 +5,10 @@ import {Card,CardContent,CardHeader,CardTitle,CardDescription} from '@/component
 import {Switch} from '@/components/ui/switch';
 import {Badge} from '@/components/ui/badge';
 import {Loader2,RefreshCw} from 'lucide-react';
+import SupplierBalanceReports, {type SupplierBalanceReport} from '@/components/SupplierBalanceReports';
 type Account={id:string;name:string;kind:string;configured:boolean;status:string;balances:Array<{currency:string;available:string;pending?:string;label?:string}>;checked_at:string;message?:string};
 type SmsControl={id:string;name:string;configured:boolean;enabled:boolean;delivered:number;failed:number;success_rate:number|null;mean_delivery_ms:number|null};
-type Snapshot={accounts:Account[];sms:SmsControl[];is_admin:boolean;last_sync:{finished_at:string|null;started_at:string;status:string}|null;auto_sync_schedule:string;routing:string;international_provider:string;international_provider_options:Array<{id:string;name:string;configured:boolean}>};
+type Snapshot={accounts:Account[];sms:SmsControl[];is_admin:boolean;supplier_balance_reports?:SupplierBalanceReport[];supplier_balance_reports_available?:boolean;last_sync:{finished_at:string|null;started_at:string;status:string}|null;auto_sync_schedule:string;routing:string;international_provider:string;international_provider_options:Array<{id:string;name:string;configured:boolean}>};
 function money(value:string,currency:string){
   const [whole,fraction='']=value.split('.');
   const sign=value.startsWith('-')?'-':'';
@@ -35,6 +36,7 @@ export default function ProviderAccounts(){
   return <Card className="mb-6">
     <CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>Provider balances & SMS routing</CardTitle><CardDescription>Supplier account funds in their original currencies. Balance checks cache for one minute.</CardDescription></div><div className="flex gap-2"><Button variant="outline" size="sm" disabled={loading||!!busy} onClick={()=>void load()}>{loading?<Loader2 className="mr-2 h-4 w-4 animate-spin"/>:<RefreshCw className="mr-2 h-4 w-4"/>}Refresh balances</Button>{data?.is_admin&&<Button size="sm" variant="outline" disabled={!!busy} onClick={()=>void sync()}>{busy==='sync'?'Syncing…':'Sync catalogues'}</Button>}</div></div></CardHeader>
     <CardContent className="space-y-5">
+      {data&&<SupplierBalanceReports reports={data.supplier_balance_reports} available={data.supplier_balance_reports_available}/>}
       {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm text-muted-foreground">{notice}</p>}
       {!data&&loading&&<p className="text-sm text-muted-foreground">Checking provider accounts…</p>}
       {data&&<><div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><span>Auto sync: {data.auto_sync_schedule}. Last run: {data.last_sync?`${data.last_sync.status} · ${new Date(data.last_sync.finished_at||data.last_sync.started_at).toLocaleString()}`:'Waiting for first run'}</span><Button size="sm" variant="ghost" onClick={()=>setShowMissing(value=>!value)}>{showMissing?'Hide unconfigured providers':'Show unconfigured providers'}</Button></div>

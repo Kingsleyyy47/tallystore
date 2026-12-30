@@ -1,4 +1,5 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+import { recentSupplierBalanceReports } from '../_shared/supplier-balance-alerts.mjs'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3'
 
 async function applyWalletTransaction(
@@ -1735,10 +1736,9 @@ serve(async (req) => {
         (warningProfile.is_admin !== true && warningProfile.is_staff !== true)) {
         return json({ error: 'Staff access required' }, 403)
       }
-      const { data: alerts, error: alertsError } = await admin.from('supplier_balance_alerts')
-        .select('provider, alert_code, last_seen_at').is('resolved_at', null).order('provider').limit(4)
-      if (alertsError) return json({ error: 'Supplier warning status is unavailable' }, 503)
-      return json({ alerts: alerts || [] })
+      const result = await recentSupplierBalanceReports(admin)
+      if (!result.available) return json({ error: 'Supplier report status is unavailable' }, 503)
+      return json({ alerts: result.reports })
     }
 
     if (action === 'submit_staff_action') {
