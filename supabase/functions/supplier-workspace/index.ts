@@ -29,11 +29,11 @@ Deno.serve(async req=>{
   if(!cron){
    const token=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'')
    let internal=!!env('SUPABASE_SERVICE_ROLE_KEY')&&token===env('SUPABASE_SERVICE_ROLE_KEY')
-   if(!internal&&['overview','catalogue','preview','orders','layout','refresh'].includes(action)&&token){
+   if(!internal&&['overview','catalogue','preview','orders','layout','refresh','stock'].includes(action)&&token){
     const probe=await fetch(`${env('SUPABASE_URL')}/rest/v1/supplier_workspace_config?select=provider&limit=0`,{headers:{apikey:token,Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(3000)})
     internal=probe.status===200;await probe.body?.cancel()
    }
-   if(internal&&['overview','catalogue','preview','orders','layout','refresh'].includes(action)){isAdmin=action==='refresh'}else{
+   if(internal&&['overview','catalogue','preview','orders','layout','refresh','stock'].includes(action)){isAdmin=action==='refresh'}else{
    const user=await admin.auth.getUser(token)
    if(user.error||!user.data.user)return json({success:false,error:'Sign in required'},401)
    actor=user.data.user.id
@@ -53,7 +53,13 @@ Deno.serve(async req=>{
    for(let offset=0;offset<due.length&&Date.now()-started<85000;offset+=4)results.push(...await Promise.all(due.slice(offset,offset+4).map(async s=>{try{return {provider:s.provider,...await refreshWorkspaceCatalogue(admin,s.provider,s.scope)}}catch{return {provider:s.provider,success:false}}})))
    return json({success:true,processed:results.length,remaining:due.length-results.length,results})
   }
-  if(['settings','import','upload_image','save_order','toggle_import','refresh'].includes(action)&&!isAdmin)return json({success:false,error:'Admin access required'},403)
+  if(['settings','import','upload_image','save_order','toggle_import','refresh','set_stock_limit'].includes(action)&&!isAdmin)return json({success:false,error:'Admin access required'},403)
+  if(action==='set_stock_limit'){
+   if(!isUuid(body.product_id)||!Number.isInteger(body.revision)||(body.remaining!==null&&(!Number.isInteger(body.remaining)||body.remaining<0||body.remaining>1000000))||(body.expected_remaining!==null&&!Number.isInteger(body.expected_remaining)))return json({success:false,error:'Enter a whole stock limit between 0 and 1,000,000'},400)
+   const result=await admin.rpc('set_product_sales_limit',{p_actor:actor,p_product:body.product_id,p_remaining:body.remaining,p_revision:body.revision,p_expected_remaining:body.expected_remaining})
+   if(result.error){if(result.error.message.includes('stock_changed_refresh'))return json({success:false,error:'Stock changed while you were editing. Refresh and review the current limit.'},409);throw new Error('STOCK_UPDATE_FAILED')}
+   return json(result.data)
+  }
   if(action==='toggle_import'){
    if(typeof body.enabled!=='boolean'||typeof body.native_key!=='string')return json({success:false,error:'Invalid import setting'},400)
    const result=await admin.rpc('set_supplier_workspace_import_enabled',{p_actor:actor,p_family:body.family,p_key:body.native_key,p_enabled:body.enabled})
@@ -91,6 +97,18 @@ Deno.serve(async req=>{
   if(!/^[a-z_]{2,30}$/.test(provider))return json({success:false,error:'Choose a supplier'},400)
   const family=supplierFamily(provider),scope=family==='sms'?String(body.scope||'US').toUpperCase():'global'
   if(family==='sms'&&!/^[A-Z]{2}$/.test(scope))return json({success:false,error:'Choose a country'},400)
+  if(action==='stock'){
+   if(family!=='accounts')return json({success:false,error:'Stock limits apply to account products'},400)
+   const column=`${provider}_product_id`,page=Math.max(0,Math.min(500,Math.trunc(Number(body.page)||0)))
+   let query=admin.from('product_groups').select(`id,name,stock_count,is_active,is_sellable,availability_status,sales_limit_remaining,sales_limit_revision,${column}`,{count:'exact'}).not(column,'is',null)
+   const search=plainText(body.search,100).replace(/[,%()_*\\]/g,'').trim();if(search)query=query.ilike('name',`%${search}%`)
+   const products=await query.order('name').range(page*50,page*50+49)
+   if(products.error)throw new Error('CATALOGUE_UNAVAILABLE')
+   const ids=[...new Set((products.data||[]).map((p:any)=>String(p[column])))];
+   const [source,status]=await Promise.all([ids.length?admin.from('supplier_catalog_items').select('item_key,stock,present').eq('provider',provider).eq('scope','global').in('item_key',ids):Promise.resolve({data:[],error:null}),admin.from('supplier_catalog_scopes').select('last_synced_at,status').eq('provider',provider).eq('scope','global').maybeSingle()])
+   if(source.error||status.error)throw new Error('CATALOGUE_UNAVAILABLE')
+   return json({success:true,total:products.count,checked_at:status.data?.last_synced_at||null,source_status:status.data?.status,products:(products.data||[]).map((p:any)=>{const s=source.data?.find((s:any)=>s.item_key===String(p[column]));const { [column]:_private,...safe}=p;return {...safe,supplier_stock:s?.present?s.stock:s?0:null}})})
+  }
   if(action==='settings'){
    const c=body.config||{},currency=c.currency?String(c.currency).toUpperCase():null
    if(currency&&!/^[A-Z]{3,5}$/.test(currency))return json({success:false,error:'Invalid currency'},400)

@@ -338,6 +338,7 @@ export interface ProductGroup {
   price: number
   features?: any[]
   stock_count: number
+  sales_limit_remaining?: number | null
   availability_status?: 'AVAILABLE' | 'LOW_STOCK' | 'PREORDER' | 'BACKORDER' | 'UNLIMITED' | 'UNAVAILABLE' | 'PAUSED' | 'UNKNOWN' | string | null
   is_sellable?: boolean | null
   is_active: boolean
@@ -355,7 +356,7 @@ export interface ProductGroup {
 }
 
 export const PUBLIC_PRODUCT_GROUP_COLUMNS =
-  'id,category_id,name,description,price,features,stock_count,availability_status,is_sellable,is_active,created_at,quantity_discount_tiers,display_order,image_url'
+  'id,category_id,name,description,price,features,stock_count,availability_status,is_sellable,is_active,created_at,quantity_discount_tiers,display_order,image_url,sales_limit_remaining'
 
 export interface QuantityDiscountTier {
   min_qty: number

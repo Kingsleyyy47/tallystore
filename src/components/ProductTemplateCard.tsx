@@ -7,7 +7,7 @@ import { Plus, Minus, Package, ArrowRight } from 'lucide-react'
 import { type ProductGroup, type Category, computeDiscountedTotal } from '@/lib/supabase'
 import { useCurrency } from '@/contexts/CurrencyContext'
 import CategoryLogo from '@/components/CategoryLogo'
-import { canAutoFulfillProduct } from '@/lib/productAvailability'
+import { canAutoFulfillProduct, isCustomerSellableProduct } from '@/lib/productAvailability'
 
 interface ProductTemplateCardProps {
   productGroup: ProductGroup
@@ -32,11 +32,11 @@ export default function ProductTemplateCard({
   // server-side. Gating purely on stock_count was blocking the buy button for
   // these products.
   const canAutoFulfill = canAutoFulfillProduct(productGroup)
-  const isOutOfStock = productGroup.stock_count === 0 && !canAutoFulfill
+  const isOutOfStock = !isCustomerSellableProduct(productGroup)
   const isLowStock = productGroup.stock_count > 0 && productGroup.stock_count < 5
   // Quantity controls need an upper bound; use the pre-stocked count if any,
   // otherwise allow a small default range since a live provider fulfills on demand.
-  const maxQuantity = productGroup.stock_count > 0 ? productGroup.stock_count : 10
+  const maxQuantity = Math.min(productGroup.sales_limit_remaining ?? Infinity, productGroup.stock_count > 0 ? productGroup.stock_count : 10)
   const { total: discountedTotal, discountPct } = computeDiscountedTotal(
     productGroup.price,
     quantity,

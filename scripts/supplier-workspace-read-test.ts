@@ -31,14 +31,14 @@ Deno.test('Bitrefill catalogue next links become bounded offsets on the fixed AP
  }finally{globalThis.fetch=original}
 })
 Deno.test('account supplier reads pin the host and never mislabel the money field as currency',async()=>{
- const key=Deno.env.get('SHOPVIACLONE_API_KEY'),original=globalThis.fetch
+ const key=Deno.env.get('SHOPVIACLONE_API_KEY'),currency=Deno.env.get('SHOPVIACLONE_CURRENCY'),original=globalThis.fetch
  try{
-  Deno.env.set('SHOPVIACLONE_API_KEY','synthetic-profile-only')
+  Deno.env.set('SHOPVIACLONE_API_KEY','synthetic-profile-only');Deno.env.delete('SHOPVIACLONE_CURRENCY')
   globalThis.fetch=async(input,init)=>{
    const url=new URL(String(input));assert(url.hostname==='shopviaclone22.com');assert(url.searchParams.get('api_key')==='synthetic-profile-only');assert(init?.redirect==='error');assert((init?.method||'GET')==='GET')
    return new Response(JSON.stringify(url.pathname==='/api/profile.php'?{status:'success',data:{money:'12.50'}}:{categories:[]}))
   }
   await accountSupplierRead('shopviaclone','products')
-  const balance=await accountSupplierBalance('shopviaclone');assert(balance.currency==='account units');assert(balance.available==='12.50')
- }finally{globalThis.fetch=original;if(key===undefined)Deno.env.delete('SHOPVIACLONE_API_KEY');else Deno.env.set('SHOPVIACLONE_API_KEY',key)}
+  const balance=await accountSupplierBalance('shopviaclone');assert(balance.currency==='account units');assert(balance.available==='12.50');Deno.env.set('SHOPVIACLONE_CURRENCY','USD');assert((await accountSupplierBalance('shopviaclone')).currency==='USD')
+ }finally{globalThis.fetch=original;if(key===undefined)Deno.env.delete('SHOPVIACLONE_API_KEY');else Deno.env.set('SHOPVIACLONE_API_KEY',key);if(currency===undefined)Deno.env.delete('SHOPVIACLONE_CURRENCY');else Deno.env.set('SHOPVIACLONE_CURRENCY',currency)}
 })

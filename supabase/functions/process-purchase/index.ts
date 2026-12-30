@@ -845,6 +845,9 @@ serve(async (req) => {
       if (code === 'PREFERRED_ACCOUNT_UNAVAILABLE') {
         throw new Error('Selected account is no longer available');
       }
+      if (code === 'PRODUCT_UNAVAILABLE') {
+        throw new Error('This product cannot accept that quantity right now. Please choose another product or try a smaller quantity. No payment was taken.');
+      }
       throw new Error(authorizationResult.error || 'Product financial authorization failed');
     }
 

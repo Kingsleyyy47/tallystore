@@ -34,7 +34,7 @@ state.signedIn=true;state.profile={is_admin:false,is_staff:false};assert.equal((
 state.profile={is_staff:true,account_suspended:true};assert.equal((await request('overview')).status,403);
 assert.equal(state.writes,0);assert.equal(state.rpc.length,0);assert.equal(state.balanceReads,0);
 state.profile={is_staff:true,account_suspended:false};assert.equal((await request('overview')).status,200);
-for(const action of ['import','settings','upload_image','save_order','toggle_import','refresh'])assert.equal((await request(action,{provider:'shopviaclone',actor:'forged-admin'})).status,403);
+for(const action of ['import','settings','upload_image','save_order','toggle_import','refresh','set_stock_limit'])assert.equal((await request(action,{provider:'shopviaclone',actor:'forged-admin'})).status,403);
 assert.equal(state.writes,0);assert.equal(state.refreshes,0);
 assert.equal((await request('sync_due')).status,403);
 state.profile={is_admin:true,account_suspended:false};
@@ -48,4 +48,6 @@ assert.equal(state.writes,0);assert.ok(state.rpc.every(r=>['import_supplier_work
 assert.equal((await request('save_order',{ids:['not-a-uuid']})).status,400);
 assert.equal((await request('upload_image',{mime:'image/svg+xml',base64:btoa('<svg/>')})).status,400);
 assert.equal((await request('refresh',{provider:'shopviaclone'})).status,200);assert.equal(state.refreshes,1);
+const stockUpdate=await request('set_stock_limit',{product_id:'22222222-2222-4222-8222-222222222222',remaining:2,revision:0,expected_remaining:null,actor:'forged-admin'});assert.equal(stockUpdate.status,200);assert.equal(state.rpc.at(-1).name,'set_product_sales_limit');assert.equal(state.rpc.at(-1).args.p_actor,'11111111-1111-4111-8111-111111111111');
+assert.equal((await request('set_stock_limit',{product_id:'22222222-2222-4222-8222-222222222222',remaining:-1,revision:0,expected_remaining:null})).status,400);
 console.log('Supplier workspace actual handler: authentication, suspended/customer denial, staff read-only access, admin-only writes, actor binding, price/version checks, image restrictions and no financial RPCs passed.');

@@ -1,5 +1,6 @@
 import {spawnSync} from 'node:child_process';
 const checks=[
+ ['Product sales limits and checkout reservations','node',['scripts/product-sales-limits-test.mjs']],
  ['Supplier workspace imports, sync and layout SQL','node',['scripts/supplier-workspace-test.mjs']],
  ['Supplier workspace authorization and quote binding','node',['scripts/supplier-workspace-auth-test.mjs']],
  ['Batched stock maintenance authorization and gates','node',['scripts/catalog/supplier-catalog-maintenance-test.mjs']],

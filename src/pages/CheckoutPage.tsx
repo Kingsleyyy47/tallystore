@@ -296,9 +296,9 @@ function CheckoutAccount() {
   const circleSavings = (preCircleTotalMinor - totalAmountMinor) / 100
 
   const isBulk = quantity > 1
-  const maxQuantity = accountId ? 1 : productGroup && canAutoFulfillProduct(productGroup)
+  const maxQuantity = Math.max(1, Math.min(productGroup?.sales_limit_remaining ?? Infinity, accountId ? 1 : productGroup && canAutoFulfillProduct(productGroup)
     ? 100
-    : Math.max(1, Number(productGroup?.stock_count) || 1)
+    : Math.max(1, Number(productGroup?.stock_count) || 1)))
 
   const changeQuantity = (next: number) => {
     if (purchasing || completedPurchase || purchaseStatusUnknown) return
@@ -428,9 +428,9 @@ function CheckoutAccount() {
       }
       setCheckoutProductGroup(latestProductGroup)
       const stock = Number(latestProductGroup.stock_count)
-      const latestMaxQuantity = accountId ? 1 : canAutoFulfillProduct(latestProductGroup)
+      const latestMaxQuantity = Math.max(1, Math.min(latestProductGroup.sales_limit_remaining ?? Infinity, accountId ? 1 : canAutoFulfillProduct(latestProductGroup)
         ? 100
-        : Math.max(1, Number.isFinite(stock) ? stock : 1)
+        : Math.max(1, Number.isFinite(stock) ? stock : 1)))
       setQuantity((current) => pendingSnapshotRef.current.quantity || Math.max(1, Math.min(current, latestMaxQuantity)))
       if (navigationCategory) setCategory(navigationCategory)
       if (!navigationCategory) {

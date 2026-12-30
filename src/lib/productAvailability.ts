@@ -3,6 +3,7 @@ import type { ProductGroup } from '@/lib/supabase'
 export function canAutoFulfillProduct(productGroup: ProductGroup) {
   return Boolean(
       isCustomerVisibleProduct(productGroup) &&
+      productGroup.sales_limit_remaining !== 0 &&
       productGroup.is_sellable === true &&
       String(productGroup.availability_status || '').toUpperCase() === 'UNLIMITED',
   )
@@ -15,7 +16,7 @@ export function isCustomerVisibleProduct(productGroup: ProductGroup) {
 }
 
 export function isCustomerSellableProduct(productGroup: ProductGroup) {
-  if (!isCustomerVisibleProduct(productGroup)) return false
+  if (!isCustomerVisibleProduct(productGroup) || productGroup.sales_limit_remaining === 0) return false
   const availabilityStatus = String(productGroup.availability_status || '').toUpperCase()
   const statusBlocked = ['UNAVAILABLE', 'PAUSED'].includes(availabilityStatus)
   if (productGroup.is_sellable === false || statusBlocked) return false

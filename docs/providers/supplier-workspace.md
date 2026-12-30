@@ -20,6 +20,12 @@ Snapshots are fingerprinted. An unchanged catalogue only updates its sync record
 
 Catalogues, original costs, imports, settings and audit records are service-only. Admins can change settings, imports and display order; supplier order tracking remains read-only. Staff can read the workspace and retain the established SMS website switches. Images are validated PNG/JPEG/WebP files up to 2 MB, uploaded server-side to immutable public image paths. Browser requests never contain supplier keys.
 
+## Stock levels
+
+For account suppliers, open **Stock levels**. Each linked product shows actual local inventory, the last supplier stock snapshot, and an optional remaining sales allowance. Use minus/plus or enter a whole quantity, then **Save limit**. Set zero to pause new purchases; clear the field to remove the manual allowance. Increasing the allowance never creates account credentials or overrides supplier availability. Checkout reserves units atomically, retries reuse the same reservation, and verified failed orders release their allowance once. Completed orders remain consumed. Manual edits replace the allowance for new orders; a later failure cannot undo that edit. If another sale or edit changes the value while it is being edited, saving requires a refresh. Existing orders continue through their original fulfilment and refund engines. No historic orders are backfilled or changed.
+
+MuaBanVia, ShopClone and ShopViaClone account currencies were confirmed as USD by the owner on 30 December 2026. Customer prices remain NGN using the configured USD conversion rate; existing products are not bulk repriced.
+
 ## Display order
 
 Open **Admin → Display order**. Select Categories or the products in a category. Drag rows on desktop or use the arrow buttons, then save once. The database validates the complete set of active IDs and saves atomically. Customer default browsing honours the saved order, including category chips and product lists; customer-selected price/name sorting and search relevance remain available. Region grouping does not override an explicit product order.
